@@ -144,3 +144,14 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
 
 /* Schaduwen in het donker: dieper, niet grijs */
 .dark .shadow-sm, .dark .shadow-md { box-shadow: 0 1px 0 rgba(255,255,255,.03) inset, 0 6px 16px -10px rgba(0,0,0,.7) !important; }
+
+/* Extra donkere varianten (v13.1) */
+.dark .bg-stone-50\/50 { background-color: var(--d-surface-2) !important; }
+.dark .bg-stone-200\/80, .dark .bg-stone-300 { background-color: var(--d-raised) !important; }
+.dark .bg-amber-50\/30, .dark .bg-amber-50\/50 { background-color: rgba(245,158,11,.07) !important; border-color: rgba(245,158,11,.22) !important; }
+.dark .bg-blue-100 { background-color: rgba(59,130,246,.16) !important; color: #93C5FD !important; }
+.dark .bg-purple-100 { background-color: rgba(168,85,247,.16) !important; color: #D8B4FE !important; }
+.dark .bg-red-100 { background-color: rgba(239,68,68,.16) !important; }
+.dark .bg-green-100 { background-color: rgba(34,197,94,.16) !important; }
+.dark .from-stone-200 { --tw-gradient-from: #2A2D34 var(--tw-gradient-from-position) !important; --tw-gradient-stops: var(--tw-gradient-from), var(--tw-gradient-to) !important; }
+.dark .to-stone-300 { --tw-gradient-to: #33363E var(--tw-gradient-to-position) !important; }

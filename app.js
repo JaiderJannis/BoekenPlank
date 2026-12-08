@@ -8,14 +8,15 @@ import {
     ArrowUp, ArrowDown, Star, BookmarkPlus, GripVertical, Move, Loader2,
     Quote, FileText, Send, UserCheck, UserMinus, Clock, ChevronDown, ChevronUp, Tag,
     Headphones, Tablet, Play, Square, Upload, FileUp, Filter, Copy, SendToBack, Bell, BellRing, Sun, Moon, Activity,
-    ScanLine, ScanBarcode, Flashlight, ImagePlus, Target, Trophy, BarChart3, Sparkles, RefreshCw
+    ScanLine, ScanBarcode, Flashlight, ImagePlus, Target, Trophy, BarChart3, Sparkles, RefreshCw,
+    ScanSearch, Layers, WifiOff, CalendarPlus, MessageCircle, Heart, UserPlus, CircleSlash, RotateCcw, ThumbsUp, Hourglass
 } from 'https://esm.sh/lucide-react@0.292.0';
 
 import Papa from 'https://esm.sh/papaparse@5.4.1';
 
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js';
 import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged, signOut, GoogleAuthProvider, signInWithPopup } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js';
-import { getFirestore, collection, doc, onSnapshot, addDoc, updateDoc, deleteDoc, setDoc, getDocs, arrayUnion, arrayRemove, query, orderBy, limit } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
+import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, collection, doc, onSnapshot, addDoc, updateDoc, deleteDoc, setDoc, getDocs, arrayUnion, arrayRemove, query, orderBy, limit, where } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
 
 const firebaseConfig = {
     apiKey: "AIzaSyCVlFFp4QiianYl27RSGKjkA0HDzUyu1Q4",
@@ -28,7 +29,15 @@ const firebaseConfig = {
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
-const db = getFirestore(app);
+// Offline: de database bewaart een kopie op je toestel. Wijzigingen zonder internet
+// worden bewaard en automatisch doorgestuurd zodra je weer online bent.
+let db;
+try {
+    db = initializeFirestore(app, { localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) });
+} catch (e) {
+    console.warn('Offline-opslag niet beschikbaar, gewone modus', e);
+    db = getFirestore(app);
+}
 const appId = typeof window.__app_id !== 'undefined' ? window.__app_id : 'boeken-app-pro';
 
 const isYesterday = (d) => { if (!d) return false; const date = new Date(d); const y = new Date(); y.setDate(y.getDate() - 1); return date.toDateString() === y.toDateString(); };
@@ -515,6 +524,17 @@ const SHELF_COLORS = [
 ];
 
 const CHANGELOG = [
+    { version: "13.1.0", date: "December 2026", changes: [
+        "Nieuw: 'Heb ik dit al?' Scan een boek in de winkel of bib en zie meteen of je het al hebt.",
+        "Nieuw: een boek op 'Gestopt' zetten (met reden), en later toch verder lezen.",
+        "Nieuw: herlezen. Elke leesbeurt en beoordeling wordt bewaard.",
+        "Nieuw: werkt offline. Je kast blijft zichtbaar en wijzigingen worden later doorgestuurd.",
+        "Nieuw: Reeksen-overzicht met ontbrekende delen en het volgende deel.",
+        "Nieuw: 'Je hebt dit boek uit rond...' op basis van je leestempo.",
+        "Nieuw: elke maand een nieuwe uitdaging (bij Badges).",
+        "Nieuw: Vrienden. Volg lezers, zie wat ze lezen, reageer en zet hun boek op je wensenlijst.",
+        "Nieuw: melding een dag voor je bibliotheekboek terug moet, en 'Zet in agenda'."
+    ] },
     { version: "13.0.0", date: "December 2026", changes: [
         "Nieuw design: standaard donker, met amber en oranje als accent, zodat je kaften eruit springen.",
         "Nieuw lettertype (Manrope) en het oorspronkelijke amber-oranje logo is terug.",
@@ -699,7 +719,7 @@ function BoekenApp() {
                     }
                 }
             });
-            navigator.serviceWorker.register('./sw.js').catch(err => {
+            navigator.serviceWorker.register('./sw.js').then(reg => { try { reg.update(); } catch (e) {} }).catch(err => {
                 console.warn('Geen sw.js bestand gevonden. iOS push notificaties werken mogelijk beperkt.', err);
             });
         }
@@ -783,6 +803,96 @@ function BoekenApp() {
     // Nieuw design & functies
     const [isWhatNextOpen, setIsWhatNextOpen] = useState(false);
     const [isSharingYear, setIsSharingYear] = useState(false);
+
+    // v13.1: offline, "Heb ik dit al?", gestopt/herlezen, vrienden
+    const [isOnline, setIsOnline] = useState(() => navigator.onLine);
+    const [checkScanOpen, setCheckScanOpen] = useState(false);
+    const [checkResult, setCheckResult] = useState(null);
+    const [stopFormOpen, setStopFormOpen] = useState(false);
+    const [stopReason, setStopReason] = useState('');
+    const [reactions, setReactions] = useState([]);
+    const [friendFeed, setFriendFeed] = useState({ loading: false, items: [], loadedFor: '' });
+    const [commentDrafts, setCommentDrafts] = useState({});
+    const reactionsInitRef = useRef(true);
+
+    useEffect(() => {
+        const on = () => setIsOnline(true);
+        const off = () => setIsOnline(false);
+        window.addEventListener('online', on);
+        window.addEventListener('offline', off);
+        return () => { window.removeEventListener('online', on); window.removeEventListener('offline', off); };
+    }, []);
+
+    // Reacties van vrienden (op mijn boeken en op boeken van wie ik volg)
+    const followingKey = (userData?.following || []).join(',');
+    useEffect(() => {
+        if (!user) return;
+        const uids = [user.uid, ...(userData?.following || [])].slice(0, 30);
+        reactionsInitRef.current = true;
+        const unsub = onSnapshot(query(collection(db, 'artifacts', appId, 'public', 'data', 'reactions'), where('toUid', 'in', uids)), (snap) => {
+            setReactions(snap.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '')));
+            if (!reactionsInitRef.current) {
+                snap.docChanges().forEach(ch => {
+                    const r = ch.doc.data();
+                    if (ch.type === 'added' && r.toUid === user.uid && r.fromUid !== user.uid) {
+                        const what = r.text ? `reageerde op "${r.bookTitle}": ${r.text}` : `${r.emoji} bij "${r.bookTitle}"`;
+                        showToast(`${r.fromName} ${what}`, 'info');
+                        sendNotification('Nieuwe reactie', `${r.fromName} ${what}`);
+                    }
+                });
+            }
+            reactionsInitRef.current = false;
+        }, (err) => console.warn('Reacties konden niet geladen worden', err));
+        return () => unsub();
+    }, [user, followingKey]);
+
+    // Herinnering: bibliotheekboek morgen/vandaag terugbrengen (één keer per dag per boek)
+    useEffect(() => {
+        if (!user || myBooks.length === 0) return;
+        const today = getTodayString();
+        myBooks.forEach(b => {
+            if (!b.isBorrowed || !b.borrowedDueDate) return;
+            const days = Math.round((new Date(b.borrowedDueDate + 'T12:00:00') - new Date(today + 'T12:00:00')) / DAY_MS);
+            if (days > 1) return;
+            const key = `dueNotified_${b.id}_${today}`;
+            try { if (localStorage.getItem(key)) return; localStorage.setItem(key, '1'); } catch (e) {}
+            const text = days === 1 ? `Morgen terugbrengen: ${b.title}` : days === 0 ? `Vandaag terugbrengen: ${b.title}` : `${b.title} is ${-days} dag(en) te laat`;
+            sendNotification('Bibliotheekboek 📚', text);
+        });
+    }, [myBooks, user]);
+
+    useEffect(() => {
+        if (activeTab === 'vrienden' && user) { try { localStorage.setItem(`reactionsSeen_${user.uid}`, new Date().toISOString()); } catch (e) {} }
+    }, [activeTab, reactions.length]);
+
+    // Vriendenfeed laden als je het tabblad opent
+    useEffect(() => {
+        if (activeTab !== 'vrienden' || !user || !userData) return;
+        const following = userData.following || [];
+        const key = following.join(',');
+        if (friendFeed.loadedFor === key && friendFeed.items.length) return;
+        const friends = allUsers.filter(u => following.includes(u.uid) && u.uid !== user.uid && (userData.role === 'admin' || (u.allowedCopiers || []).includes((userData.email || '').toLowerCase())));
+        if (friends.length === 0) { setFriendFeed({ loading: false, items: [], loadedFor: key }); return; }
+        let cancelled = false;
+        setFriendFeed(f => ({ ...f, loading: true }));
+        (async () => {
+            const items = [];
+            for (const friend of friends) {
+                try {
+                    const snap = await getDocs(collection(db, 'artifacts', appId, 'users', friend.uid, 'books'));
+                    snap.docs.forEach(d => {
+                        const b = { id: d.id, ...d.data() };
+                        if (b.shelfId === 'wishlist') return;
+                        if (isFinishedBook(b) && b.finishedAt && (Date.now() - new Date(b.finishedAt)) / DAY_MS <= 120) items.push({ key: `${friend.uid}_${b.id}`, friend, book: b, kind: 'finished', date: b.finishedAt });
+                        else if (!isFinishedBook(b) && !isStopped(b) && (parseInt(b.pagesRead) || 0) > 0) items.push({ key: `${friend.uid}_${b.id}`, friend, book: b, kind: 'reading', date: b.addedAt || '' });
+                    });
+                } catch (e) { console.warn('Boeken van', friend.name, 'niet leesbaar', e); }
+            }
+            items.sort((a, b) => (a.kind === b.kind ? (b.date || '').localeCompare(a.date || '') : a.kind === 'reading' ? -1 : 1));
+            if (!cancelled) setFriendFeed({ loading: false, items: items.slice(0, 60), loadedFor: key });
+        })();
+        return () => { cancelled = true; };
+    }, [activeTab, user, followingKey, allUsers]);
     const restoreInputRef = useRef(null);
 
 
@@ -1380,6 +1490,132 @@ function BoekenApp() {
         showToast(`Klaar! ${found} van de ${targets.length} kaften gevonden.`, found > 0 ? 'success' : 'info');
     };
 
+    // ---------- Volgen & reacties ----------
+    const handleToggleFollow = async (uid) => {
+        const following = userData.following || [];
+        const isFollowing = following.includes(uid);
+        try {
+            await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'users', user.uid), { following: isFollowing ? arrayRemove(uid) : arrayUnion(uid) });
+            const u = allUsers.find(x => x.uid === uid);
+            showToast(isFollowing ? `Je volgt ${u?.name || 'deze lezer'} niet meer.` : `Je volgt nu ${u?.name || 'deze lezer'}.`);
+        } catch (e) { console.error(e); showToast('Volgen lukte niet.', 'error'); }
+    };
+
+    const sendReaction = async (toUid, book, { emoji = '', text = '' }) => {
+        try {
+            await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'reactions'), {
+                toUid, bookId: book.id, bookTitle: book.title || '', fromUid: user.uid, fromName: userData.name || 'Iemand',
+                emoji, text, createdAt: new Date().toISOString(),
+            });
+            return true;
+        } catch (e) { console.error(e); showToast('Reageren lukte niet. Mogelijk staan de databaseregels dit (nog) niet toe.', 'error'); return false; }
+    };
+
+    const handleReactEmoji = async (item, emoji) => {
+        const mine = reactions.find(r => r.bookId === item.book.id && r.toUid === item.friend.uid && r.fromUid === user.uid && r.emoji === emoji && !r.text);
+        if (mine) {
+            try { await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'reactions', mine.id)); } catch (e) {}
+            return;
+        }
+        await sendReaction(item.friend.uid, item.book, { emoji });
+    };
+
+    const handleComment = async (item) => {
+        const text = (commentDrafts[item.key] || '').trim();
+        if (!text) return;
+        if (await sendReaction(item.friend.uid, item.book, { text })) setCommentDrafts(d => ({ ...d, [item.key]: '' }));
+    };
+
+    const addToWishlist = async (data) => {
+        await addDoc(collection(db, 'artifacts', appId, 'users', user.uid, 'books'), {
+            title: data.title, author: data.author || 'Onbekend', isbn: data.isbn || '', cover: data.cover || '',
+            totalPages: parseInt(data.totalPages) || 0, pagesRead: 0, tags: data.tags || '', format: 'fysiek',
+            seriesName: data.seriesName || '', seriesNumber: data.seriesNumber || '', shelfId: 'wishlist',
+            isBorrowed: false, borrowedLibraryId: '', borrowedPerson: '', borrowedStartDate: '', borrowedDueDate: '',
+            rating: 0, review: '', notes: [], lentTo: null, lentDate: null, finishedAt: null, addedAt: new Date().toISOString(),
+        });
+        logActivity('add_book', { title: data.title });
+    };
+
+    const handleWantToRead = async (item) => {
+        const exists = books.find(b => (normalizeIsbn(b.isbn) && normalizeIsbn(b.isbn) === normalizeIsbn(item.book.isbn)) || (b.title || '').trim().toLowerCase() === (item.book.title || '').trim().toLowerCase());
+        if (exists) { showToast(`"${item.book.title}" heb je al${exists.shelfId === 'wishlist' ? ' op je wensenlijst' : ''}.`, 'info'); return; }
+        try {
+            await addToWishlist(item.book);
+            showToast(`"${item.book.title}" staat op je wensenlijst.`);
+            sendReaction(item.friend.uid, item.book, { emoji: '📚', text: 'wil dit ook lezen' });
+        } catch (e) { showToast('Toevoegen mislukt.', 'error'); }
+    };
+
+    // ---------- "Heb ik dit al?" ----------
+    const findOwned = (isbn, title) => {
+        const t = (title || '').trim().toLowerCase();
+        return books.filter(b => (isbn && normalizeIsbn(b.isbn) === isbn) || (t && (b.title || '').trim().toLowerCase() === t));
+    };
+    const handleCheckIsbn = async (isbn) => {
+        setCheckScanOpen(false);
+        const direct = findOwned(isbn, '');
+        if (direct.length) { setCheckResult({ loading: false, isbn, matches: direct, info: null }); if (navigator.vibrate) navigator.vibrate([60, 60, 60]); return; }
+        setCheckResult({ loading: true, isbn, matches: [], info: null });
+        const info = navigator.onLine ? await lookupIsbn(isbn) : { found: false };
+        setCheckResult({ loading: false, isbn, matches: findOwned(isbn, info.title), info });
+    };
+    const handleCheckAddWishlist = async () => {
+        const { isbn, info } = checkResult;
+        if (!info || !info.found) {
+            setCheckResult(null);
+            setNewBook({ ...initialBookState, isbn, shelfId: 'wishlist' });
+            setIsBookModalOpen(true);
+            return;
+        }
+        try { await addToWishlist({ ...info, isbn }); showToast(`"${info.title}" staat op je wensenlijst.`); }
+        catch (e) { showToast('Toevoegen mislukt.', 'error'); }
+        setCheckResult(null);
+    };
+    const handleCheckAddShelf = () => {
+        const { isbn, info } = checkResult;
+        setCheckResult(null);
+        let lastShelf = '';
+        try { lastShelf = localStorage.getItem('lastShelfId') || ''; } catch (e) {}
+        setNewBook({ ...initialBookState, isbn, shelfId: shelves.some(s => s.id === lastShelf) ? lastShelf : '', title: info?.title || '', author: info?.author || '', totalPages: info?.totalPages || '', cover: info?.cover || '', tags: info?.tags || '' });
+        setIsBookModalOpen(true);
+    };
+
+    // ---------- Gestopt & herlezen ----------
+    const handleStopReading = async (e) => {
+        if (e) e.preventDefault();
+        const b = selectedBook;
+        const fields = { status: 'gestopt', stoppedAt: new Date().toISOString(), stoppedReason: stopReason.trim() };
+        await updateDoc(doc(db, 'artifacts', appId, 'users', b._ownerUid || user.uid, 'books', b.id), fields);
+        setSelectedBook({ ...b, ...fields });
+        setStopFormOpen(false); setStopReason('');
+        logActivity('stopped_book', { title: b.title });
+        showToast(`"${b.title}" staat als gestopt. Je kan altijd verder lezen.`);
+    };
+    const handleResumeReading = async () => {
+        const b = selectedBook;
+        const fields = { status: null, stoppedAt: null, stoppedReason: '' };
+        await updateDoc(doc(db, 'artifacts', appId, 'users', b._ownerUid || user.uid, 'books', b.id), fields);
+        setSelectedBook({ ...b, ...fields });
+        showToast('Fijn, je leest weer verder!');
+    };
+    const handleReread = async () => {
+        const b = selectedBook;
+        const entry = { finishedAt: b.finishedAt || new Date().toISOString(), rating: b.rating || 0, review: b.review || '' };
+        const fields = { reads: [...(b.reads || []), entry], pagesRead: 0, finishedAt: null, rating: 0, review: '', status: null };
+        await updateDoc(doc(db, 'artifacts', appId, 'users', b._ownerUid || user.uid, 'books', b.id), fields);
+        setSelectedBook({ ...b, ...fields });
+        logActivity('reread_book', { title: b.title });
+        showToast(`Veel plezier met "${b.title}", voor de ${fields.reads.length + 1}e keer!`);
+    };
+
+    const handleDueDateToCalendar = (b) => {
+        const lib = allLibraries.find(l => l.id === b.borrowedLibraryId);
+        const ics = makeDueDateIcs(b, b.borrowedDueDate, lib ? lib.name : b.borrowedPerson);
+        downloadBlob(new Blob([ics], { type: 'text/calendar;charset=utf-8' }), `terugbrengen-${(b.title || 'boek').replace(/[^a-z0-9]+/gi, '-').toLowerCase()}.ics`);
+        showToast('Open het bestand om de herinnering in je agenda te zetten.', 'info');
+    };
+
     // Snel pagina's bijtellen vanuit "Nu aan het lezen"
     const handleQuickProgress = async (book, add) => {
         const ownerUid = book._ownerUid || user.uid;
@@ -1390,13 +1626,15 @@ function BoekenApp() {
         const fields = progressFields(book, newPages);
         await updateDoc(doc(db, 'artifacts', appId, 'users', ownerUid, 'books', book.id), fields);
         const todayStr = getTodayString();
-        await setDoc(doc(db, 'artifacts', appId, 'users', ownerUid, 'readingLog', `${todayStr}_${book.id}`), { date: todayStr, bookId: book.id, title: book.title, cover: coverForLog(book.cover) }, { merge: true });
+        await setDoc(doc(db, 'artifacts', appId, 'users', ownerUid, 'readingLog', `${todayStr}_${book.id}`), { date: todayStr, bookId: book.id, title: book.title, cover: coverForLog(book.cover), pages: newPages }, { merge: true });
         logActivity('read_pages', { title: book.title, pagesRead: newPages });
         showToast(fields.finishedAt ? `"${book.title}" uitgelezen! 🎉` : `+${newPages - current} ${book.format === 'audio' ? 'min.' : "pagina's"} bij "${book.title}"`);
     };
 
     const openBook = (book, tab = 'overzicht') => {
         setIsWhatNextOpen(false);
+        setCheckResult(null);
+        setStopFormOpen(false); setStopReason('');
         setSelectedBook(book);
         setBookModalTab(tab);
     };
@@ -1516,7 +1754,7 @@ function BoekenApp() {
         
         if (newPages > (parseInt(orig?.pagesRead) || 0)) {
             const todayStr = getTodayString();
-            await setDoc(doc(db, 'artifacts', appId, 'users', ownerUid, 'readingLog', `${todayStr}_${selectedBook.id}`), { date: todayStr, bookId: selectedBook.id, title: selectedBook.title, cover: coverForLog(selectedBook.cover) }, { merge: true });
+            await setDoc(doc(db, 'artifacts', appId, 'users', ownerUid, 'readingLog', `${todayStr}_${selectedBook.id}`), { date: todayStr, bookId: selectedBook.id, title: selectedBook.title, cover: coverForLog(selectedBook.cover), pages: newPages }, { merge: true });
         }
         
         logActivity('read_pages', { title: selectedBook.title, pagesRead: newPages });
@@ -1696,7 +1934,7 @@ function BoekenApp() {
             await updateDoc(doc(db, 'artifacts', appId, 'users', targetUid, 'books', book.id), fields);
         }
 
-        await setDoc(doc(db, 'artifacts', appId, 'users', targetUid, 'readingLog', `${calendarLogData.dateStr}_${book.id}`), { date: calendarLogData.dateStr, bookId: book.id, title: book.title, cover: coverForLog(book.cover) }, { merge: true });
+        await setDoc(doc(db, 'artifacts', appId, 'users', targetUid, 'readingLog', `${calendarLogData.dateStr}_${book.id}`), { date: calendarLogData.dateStr, bookId: book.id, title: book.title, cover: coverForLog(book.cover), ...(!isNaN(newPages) ? { pages: newPages } : {}) }, { merge: true });
         
         logActivity('read_pages', { title: book.title });
         setCalendarLogData({ isOpen: false, dateStr: '', bookId: '', pagesRead: '' });
@@ -1930,8 +2168,18 @@ function BoekenApp() {
         return 0;
     });
 
+    const dueSoon = books.filter(b => {
+        if (!b.isBorrowed || !b.borrowedDueDate) return false;
+        const days = Math.round((new Date(b.borrowedDueDate + 'T12:00:00') - new Date(getTodayString() + 'T12:00:00')) / DAY_MS);
+        return days >= 0 && days <= 3;
+    });
+    let reactionsSeenAt = '';
+    try { reactionsSeenAt = localStorage.getItem(`reactionsSeen_${user.uid}`) || ''; } catch (e) {}
+    const reactionsToMe = reactions.filter(r => r.toUid === user.uid && r.fromUid !== user.uid);
+    const reactionsToMeNew = activeTab === 'vrienden' ? 0 : reactionsToMe.filter(r => (r.createdAt || '') > reactionsSeenAt).length;
+
     const currentlyReading = books
-        .filter(b => b.shelfId !== 'wishlist' && !isBookFinished(b) && (parseInt(b.pagesRead) || 0) > 0)
+        .filter(b => b.shelfId !== 'wishlist' && !isBookFinished(b) && !isStopped(b) && (parseInt(b.pagesRead) || 0) > 0)
         .sort((a, b) => {
             const la = myLogs.filter(l => l.bookId === a.id).map(l => l.date).sort().pop() || '';
             const lb = myLogs.filter(l => l.bookId === b.id).map(l => l.date).sort().pop() || '';
@@ -2029,8 +2277,11 @@ function BoekenApp() {
             
             <div className="w-full flex flex-col z-30 flex-shrink-0">
                 <div className="md:hidden bg-stone-900 text-white px-4 py-3 flex items-center justify-between shadow-md" style={{ paddingTop: 'max(env(safe-area-inset-top), 12px)' }}>
-                    <div className="flex items-center gap-2.5"><BrandMark size={26} /><span className="font-extrabold text-xl tracking-tight">Boeken<span className="text-amber-500">Plank</span></span></div>
-                    <button onClick={() => setIsWhatNextOpen(true)} className="flex items-center gap-1.5 text-xs font-bold text-amber-400 bg-white/5 border border-amber-500/30 px-3 py-1.5 rounded-full" aria-label="Wat lees ik hierna?"><Sparkles size={14}/> Wat nu?</button>
+                    <div className="flex items-center gap-2 min-w-0"><BrandMark size={26} /><span className="font-extrabold text-lg tracking-tight whitespace-nowrap">Boeken<span className="text-amber-500">Plank</span></span></div>
+                    <div className="flex items-center gap-2">
+                        <button onClick={() => setCheckScanOpen(true)} className="flex items-center gap-1.5 text-xs font-bold text-white bg-white/5 border border-white/15 px-3 py-2 rounded-full whitespace-nowrap" aria-label="Heb ik dit al?"><ScanSearch size={14}/> Heb ik dit?</button>
+                        <button onClick={() => setIsWhatNextOpen(true)} className="flex items-center justify-center text-amber-400 bg-white/5 border border-amber-500/30 w-9 h-9 rounded-full flex-shrink-0" aria-label="Wat lees ik hierna?" title="Wat lees ik hierna?"><Sparkles size={16}/></button>
+                    </div>
                 </div>
             </div>
 
@@ -2138,6 +2389,10 @@ function BoekenApp() {
                                 <BookmarkPlus size={20} className="flex-shrink-0"/>
                                 {!isDesktopCollapsed && <span className="whitespace-nowrap">Wensenlijst</span>}
                             </button>
+                            <button onClick={() => switchTab('reeksen')} className={`flex items-center py-3 rounded-xl transition-all font-medium ${isDesktopCollapsed ? 'justify-center px-0 mx-2' : 'gap-3 px-4'} nav-item ${activeTab === 'reeksen' ? 'is-active' : ''}`} title={isDesktopCollapsed ? "Reeksen" : ""}>
+                                <Layers size={20} className="flex-shrink-0"/>
+                                {!isDesktopCollapsed && <span className="whitespace-nowrap">Reeksen</span>}
+                            </button>
                             <button onClick={() => switchTab('gelezen')} className={`flex items-center py-3 rounded-xl transition-all font-medium ${isDesktopCollapsed ? 'justify-center px-0 mx-2' : 'gap-3 px-4'} nav-item ${activeTab === 'gelezen' ? 'is-active' : ''}`} title={isDesktopCollapsed ? "Gelezen" : ""}>
                                 <CheckCircle2 size={20} className="flex-shrink-0"/>
                                 {!isDesktopCollapsed && <span className="whitespace-nowrap">Gelezen</span>}
@@ -2160,6 +2415,10 @@ function BoekenApp() {
                                 <Users size={20} className="flex-shrink-0"/>
                                 {!isDesktopCollapsed && <span className="whitespace-nowrap">Ontdekken</span>}
                             </button>
+                            <button onClick={() => switchTab('vrienden')} className={`flex items-center py-3 rounded-xl transition-all font-medium ${isDesktopCollapsed ? 'justify-center px-0 mx-2' : 'gap-3 px-4'} nav-item ${activeTab === 'vrienden' ? 'is-active' : ''}`} title={isDesktopCollapsed ? "Vrienden" : ""}>
+                                <Heart size={20} className="flex-shrink-0"/>
+                                {!isDesktopCollapsed && <span className="whitespace-nowrap flex-1 flex items-center justify-between">Vrienden{reactionsToMeNew > 0 && <span className="bg-amber-500 text-white text-[10px] font-bold rounded-full px-1.5">{reactionsToMeNew}</span>}</span>}
+                            </button>
                         </div>
                         <div className="mt-6 pt-4 border-t border-white/10 flex flex-col items-center justify-center gap-1 pb-2">
                             {!isDesktopCollapsed && <p className="text-xs font-bold text-stone-600">© Copyright by Jaider</p>}
@@ -2173,6 +2432,22 @@ function BoekenApp() {
                 <main className="flex-1 overflow-y-auto bg-stone-100 p-4 md:p-10 pb-32 md:pb-16 relative z-0">
                     <div className="max-w-7xl mx-auto">
                         
+                        {!isOnline && (
+                            <div className="bg-stone-800 text-white rounded-2xl px-4 py-3 mb-4 flex items-center gap-3 text-sm font-semibold" role="status">
+                                <WifiOff size={18} className="text-amber-400 flex-shrink-0"/> Je bent offline. Je kan gewoon verder werken; wijzigingen worden doorgestuurd zodra je weer verbinding hebt.
+                            </div>
+                        )}
+
+                        {dueSoon.length > 0 && (activeTab === 'schappen' || activeTab === 'alle') && (
+                            <div className="bg-orange-50 border border-orange-200 rounded-2xl p-4 mb-4 flex flex-col sm:flex-row sm:items-center gap-3">
+                                <div className="flex-1">
+                                    <p className="font-bold text-orange-800">Binnenkort terugbrengen</p>
+                                    <p className="text-sm text-orange-700">{dueSoon.map(b => `${b.title} (${formatShortDate(new Date(b.borrowedDueDate + 'T12:00:00'))})`).join(', ')}</p>
+                                </div>
+                                <button onClick={() => openBook(dueSoon[0])} className="text-xs bg-white border border-orange-200 text-orange-800 px-3 py-2 rounded-lg font-bold self-start sm:self-auto">Bekijk</button>
+                            </div>
+                        )}
+
                         {/* WAARSCHUWINGEN BANNER */}
                         {(overdueFriends.length > 0 || overdueLibrary.length > 0) && (activeTab === 'schappen' || activeTab === 'alle') && (
                             <div className="bg-red-50 border border-red-200 rounded-3xl p-4 mb-6 flex flex-col sm:flex-row items-start sm:items-center gap-4 shadow-sm animate-fade-in">
@@ -2253,6 +2528,7 @@ function BoekenApp() {
                                             </button>
                                         )}
                                         <button onClick={() => setIsWhatNextOpen(true)} className="hidden md:flex justify-center items-center gap-2 bg-white border border-stone-200 hover:border-stone-400 text-stone-700 px-4 py-2 rounded-xl font-bold transition-all shadow-sm text-sm"><Sparkles size={16} /> Wat nu?</button>
+                                        <button onClick={() => setCheckScanOpen(true)} className="hidden md:flex justify-center items-center gap-2 bg-white border border-stone-200 hover:border-stone-400 text-stone-700 px-4 py-2 rounded-xl font-bold transition-all shadow-sm text-sm" title="Scan een boek om te zien of je het al hebt"><ScanSearch size={16} /> Heb ik dit al?</button>
                                         <button onClick={() => openAddBookModal(true)} className="hidden md:flex justify-center items-center gap-2 bg-amber-500 hover:bg-amber-600 text-white px-4 py-2 rounded-xl font-bold transition-all shadow-md text-sm"><ScanBarcode size={16} /> Scan</button>
                                         <button onClick={() => openAddBookModal(false)} className="flex justify-center items-center gap-2 bg-stone-800 hover:bg-stone-900 text-white px-3 sm:px-4 py-2 rounded-xl font-bold transition-all shadow-md text-sm ml-auto sm:ml-0" aria-label="Boek toevoegen"><Plus size={16} /> <span className="hidden sm:inline">Boek</span></button>
                                     </div>
@@ -2348,6 +2624,7 @@ function BoekenApp() {
                                                         <p className="text-xs text-stone-500 truncate mt-0.5">{book.author}</p>
                                                     </button>
                                                     <div className="mt-auto">
+                                                        {(() => { const est = estimateFinish(book, book._ownerUid ? impLogs : myLogs); return est ? <p className="text-[11px] font-bold text-amber-600 mb-1 flex items-center gap-1"><Hourglass size={11}/> Uit rond {formatShortDate(est.date)}</p> : null; })()}
                                                         <div className="flex justify-between text-[11px] font-semibold text-stone-500 mb-1"><span>{book.pagesRead} / {book.totalPages || '?'} {unit}</span><span>{pct}%</span></div>
                                                         <div className="w-full bg-stone-200 rounded-full h-1.5 mb-2"><div className="h-full rounded-full bg-amber-500" style={{ width: `${pct}%` }}></div></div>
                                                         <div className="flex gap-1.5">
@@ -2432,6 +2709,7 @@ function BoekenApp() {
                                                                 <h4 className="font-bold text-lg text-stone-800">{u.name}</h4>
                                                                 <p className="text-xs text-stone-500">Klik om boeken te bekijken</p>
                                                             </div>
+                                                            <button onClick={(e) => { e.stopPropagation(); handleToggleFollow(u.uid); }} className={`ml-auto text-xs font-bold px-3 py-1.5 rounded-lg flex items-center gap-1 ${(userData.following || []).includes(u.uid) ? 'bg-stone-100 text-stone-700 border border-stone-200' : 'bg-amber-500 text-white'}`}>{(userData.following || []).includes(u.uid) ? <><UserMinus size={13}/> Volgend</> : <><UserPlus size={13}/> Volgen</>}</button>
                                                         </div>
                                                     </div>
                                                 ))}
@@ -2757,7 +3035,10 @@ function BoekenApp() {
                             const ownBooks = myBooks.filter(b => b.shelfId !== 'wishlist');
                             const lastLogByBook = myLogs.reduce((acc, l) => { if (!acc[l.bookId] || l.date > acc[l.bookId]) acc[l.bookId] = l.date; return acc; }, {});
                             const finishedDate = (b) => b.finishedAt ? new Date(b.finishedAt) : (lastLogByBook[b.id] ? new Date(lastLogByBook[b.id] + 'T12:00:00') : (b.addedAt ? new Date(b.addedAt) : null));
-                            const finished = ownBooks.filter(isBookFinished).map(b => ({ ...b, _fd: finishedDate(b) })).filter(b => b._fd);
+                            const finished = ownBooks.filter(isBookFinished).map(b => ({ ...b, _fd: finishedDate(b) }))
+                                .concat(ownBooks.flatMap(b => (b.reads || []).filter(r => r.finishedAt).map(r => ({ ...b, _fd: new Date(r.finishedAt), rating: r.rating || 0 }))))
+                                .filter(b => b._fd);
+                            const stoppedYear = ownBooks.filter(b => isStopped(b) && b.stoppedAt && new Date(b.stoppedAt).getFullYear() === statsYear).length;
                             const finishedYear = finished.filter(b => b._fd.getFullYear() === statsYear);
                             const pagesYear = finishedYear.filter(b => b.format !== 'audio').reduce((sum, b) => sum + (parseInt(b.totalPages) || 0), 0);
                             const audioMinYear = finishedYear.filter(b => b.format === 'audio').reduce((sum, b) => sum + (parseInt(b.totalPages) || 0), 0);
@@ -2779,7 +3060,8 @@ function BoekenApp() {
                             const isCurrentYear = statsYear === now.getFullYear();
                             const dayOfYear = Math.floor((now - new Date(now.getFullYear(), 0, 1)) / 86400000) + 1;
                             const expectedByNow = goal > 0 && isCurrentYear ? Math.round(goal * dayOfYear / 365) : 0;
-                            const reading = ownBooks.filter(b => !isBookFinished(b) && (parseInt(b.pagesRead) || 0) > 0);
+                            const reading = ownBooks.filter(b => !isBookFinished(b) && !isStopped(b) && (parseInt(b.pagesRead) || 0) > 0);
+                            const pacePerDay = (() => { const recent = myLogs.filter(l => typeof l.pages === 'number'); if (recent.length < 2) return null; const byBook = {}; recent.forEach(l => (byBook[l.bookId] ||= []).push(l)); let pages = 0, days = new Set(); Object.values(byBook).forEach(list => { list.sort((a, b) => a.date.localeCompare(b.date)); for (let i = 1; i < list.length; i++) { const d = list[i].pages - list[i - 1].pages; if (d > 0) pages += d; } }); recent.forEach(l => days.add(l.date)); return days.size > 1 && pages > 0 ? Math.round(pages / days.size) : null; })();
                             const countBy = (arr, keyFn) => Object.entries(arr.reduce((acc, b) => { keyFn(b).forEach(k => { if (k) acc[k] = (acc[k] || 0) + 1; }); return acc; }, {})).sort((a, b) => b[1] - a[1]).slice(0, 5);
                             const topAuthors = countBy(ownBooks, b => [b.author && !/^onbekend/i.test(b.author) ? b.author : null]);
                             const topTags = countBy(ownBooks, b => (b.tags || '').split(',').map(t => t.trim()).filter(Boolean));
@@ -2835,9 +3117,9 @@ function BoekenApp() {
                                     </div>
 
                                     <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-                                        <StatCard icon={<BookOpen size={14}/>} label="Uitgelezen" value={finishedYear.length} sub={`${finished.length} in totaal`} />
+                                        <StatCard icon={<BookOpen size={14}/>} label="Uitgelezen" value={finishedYear.length} sub={`${finished.length} in totaal${stoppedYear ? `, ${stoppedYear} gestopt` : ''}`} />
                                         <StatCard icon={<FileText size={14}/>} label="Pagina's" value={pagesYear.toLocaleString('nl-BE')} sub={audioMinYear > 0 ? `+ ${Math.round(audioMinYear / 60)} uur luisteren` : `in ${statsYear}`} />
-                                        <StatCard icon={<Flame size={14}/>} label="Leesdagen" value={readingDaysYear} sub={`Langste streak: ${longest} dagen`} />
+                                        <StatCard icon={<Flame size={14}/>} label="Leesdagen" value={readingDaysYear} sub={`Langste streak: ${longest} dagen${pacePerDay ? `, ±${pacePerDay} p. per leesdag` : ''}`} />
                                         <StatCard icon={<Star size={14}/>} label="Gem. score" value={avgRating ? avgRating.toFixed(1) : '–'} sub={rated.length ? `${rated.length} beoordeeld` : 'nog geen scores'} />
                                     </div>
 
@@ -2894,6 +3176,184 @@ function BoekenApp() {
                             );
                         })()}
 
+                        {activeTab === 'reeksen' && (() => {
+                            const groups = {};
+                            books.forEach(b => {
+                                if (!b.seriesName || !b.seriesName.trim()) return;
+                                const key = b.seriesName.trim().toLowerCase();
+                                (groups[key] ||= { name: b.seriesName.trim(), books: [] }).books.push(b);
+                            });
+                            const series = Object.values(groups).map(g => {
+                                const numbered = g.books.filter(b => !isNaN(parseFloat(b.seriesNumber)));
+                                const max = numbered.length ? Math.max(...numbered.map(b => Math.floor(parseFloat(b.seriesNumber)))) : 0;
+                                const slots = [];
+                                for (let n = 1; n <= max; n++) {
+                                    const here = numbered.filter(b => Math.floor(parseFloat(b.seriesNumber)) === n);
+                                    if (here.length) here.forEach(b => slots.push({ n, book: b })); else slots.push({ n, book: null });
+                                }
+                                g.books.filter(b => isNaN(parseFloat(b.seriesNumber))).forEach(b => slots.push({ n: null, book: b }));
+                                const read = g.books.filter(isFinishedBook).length;
+                                const missing = slots.filter(x => !x.book).map(x => x.n);
+                                const next = slots.find(x => x.book && !isFinishedBook(x.book) && !isStopped(x.book));
+                                return { ...g, slots, read, missing, next, total: Math.max(max, g.books.length) };
+                            }).sort((a, b) => (b.next ? 1 : 0) - (a.next ? 1 : 0) || a.name.localeCompare(b.name));
+                            const statusOf = (b) => isFinishedBook(b) ? { label: 'Gelezen', cls: 'bg-green-500' } : isStopped(b) ? { label: 'Gestopt', cls: 'bg-stone-500' } : b.shelfId === 'wishlist' ? { label: 'Wensenlijst', cls: 'bg-amber-500' } : (parseInt(b.pagesRead) || 0) > 0 ? { label: `${Math.round((b.pagesRead / (b.totalPages || 1)) * 100)}%`, cls: 'bg-blue-500' } : { label: 'Ongelezen', cls: 'bg-stone-400' };
+                            return (
+                                <div className="max-w-6xl mx-auto space-y-6">
+                                    <div>
+                                        <h2 className="text-3xl sm:text-4xl font-extrabold text-stone-800">Reeksen</h2>
+                                        <p className="text-stone-500 mt-1">Welke delen je hebt, gelezen hebt of nog mist.</p>
+                                    </div>
+                                    {series.length === 0 ? (
+                                        <div className="bg-white rounded-3xl border border-stone-200 p-10 text-center">
+                                            <Layers size={40} className="text-stone-300 mx-auto mb-3"/>
+                                            <p className="font-bold text-stone-700">Nog geen reeksen</p>
+                                            <p className="text-sm text-stone-500 mt-1">Vul bij een boek "Reeks / Serie" en het deelnummer in, dan verschijnt de reeks hier.</p>
+                                        </div>
+                                    ) : series.map(g => (
+                                        <section key={g.name} className="bg-white rounded-3xl border border-stone-200 p-5">
+                                            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2 mb-4">
+                                                <div>
+                                                    <h3 className="text-xl font-extrabold text-stone-800">{g.name}</h3>
+                                                    <p className="text-sm text-stone-500">{g.read} van {g.total} gelezen{g.missing.length ? `, deel ${g.missing.join(', ')} ontbreekt` : ''}</p>
+                                                </div>
+                                                {g.next && <button onClick={() => openBook(g.next.book)} className="text-sm font-bold text-amber-600 hover:text-amber-700 flex items-center gap-1 self-start sm:self-auto"><Play size={13} fill="currentColor"/> Volgende: {g.next.n ? `deel ${g.next.n}` : g.next.book.title}</button>}
+                                            </div>
+                                            <div className="w-full bg-stone-200 rounded-full h-1.5 mb-4"><div className="h-full bg-amber-500 rounded-full" style={{ width: `${Math.round((g.read / Math.max(1, g.total)) * 100)}%` }}></div></div>
+                                            <div className="flex gap-3 overflow-x-auto hide-scrollbar pb-1">
+                                                {g.slots.map((slot, i) => slot.book ? (
+                                                    <button key={slot.book.id} onClick={() => openBook(slot.book)} className="group flex-shrink-0 w-24 text-left">
+                                                        <div className="aspect-[2/3] book-cover relative overflow-hidden bg-stone-200 mb-1.5">
+                                                            {slot.book.cover ? <img src={slot.book.cover} alt="" className="absolute inset-0 w-full h-full object-cover" /> : <div className="absolute inset-0 flex items-center justify-center p-2 text-center text-[9px] font-bold text-stone-500">{slot.book.title}</div>}
+                                                            <span className={`absolute bottom-1 left-1 right-1 text-center text-white text-[9px] font-bold rounded px-1 py-0.5 z-10 ${statusOf(slot.book).cls}`}>{statusOf(slot.book).label}</span>
+                                                        </div>
+                                                        <p className="text-[11px] font-bold text-stone-500">{slot.n ? `Deel ${slot.book.seriesNumber}` : 'Zonder nummer'}</p>
+                                                        <p className="text-xs font-bold text-stone-800 line-clamp-2 leading-tight">{slot.book.title}</p>
+                                                    </button>
+                                                ) : (
+                                                    <div key={`missing-${slot.n}-${i}`} className="flex-shrink-0 w-24">
+                                                        <div className="aspect-[2/3] rounded-lg border-2 border-dashed border-stone-300 flex flex-col items-center justify-center text-center p-2 mb-1.5">
+                                                            <span className="text-2xl font-extrabold text-stone-300">{slot.n}</span>
+                                                            <span className="text-[10px] font-bold text-stone-400">ontbreekt</span>
+                                                        </div>
+                                                        <p className="text-[11px] font-bold text-stone-400">Deel {slot.n}</p>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        </section>
+                                    ))}
+                                </div>
+                            );
+                        })()}
+
+                        {activeTab === 'vrienden' && (() => {
+                            const following = userData.following || [];
+                            const friends = displayCommunityUsers.filter(u => following.includes(u.uid));
+                            const others = displayCommunityUsers.filter(u => !following.includes(u.uid));
+                            const EMOJIS = ['👏', '❤️', '😮', '📚'];
+                            return (
+                                <div className="max-w-3xl mx-auto space-y-6">
+                                    <div>
+                                        <h2 className="text-3xl sm:text-4xl font-extrabold text-stone-800">Vrienden</h2>
+                                        <p className="text-stone-500 mt-1">Wat de lezers die je volgt nu lezen en uitlazen.</p>
+                                    </div>
+
+                                    {reactionsToMe.length > 0 && (
+                                        <section className="bg-white border border-stone-200 rounded-3xl p-5">
+                                            <h3 className="font-extrabold text-stone-800 mb-3 flex items-center gap-2"><MessageCircle size={18} className="text-amber-500"/> Reacties op jouw boeken</h3>
+                                            <div className="space-y-2">
+                                                {reactionsToMe.slice(0, 6).map(r => {
+                                                    const b = myBooks.find(x => x.id === r.bookId);
+                                                    return (
+                                                        <button key={r.id} onClick={() => b && openBook(b)} className="w-full text-left text-sm text-stone-700 flex gap-2 items-baseline hover:text-stone-900">
+                                                            <span className="font-bold flex-shrink-0">{r.fromName}</span>
+                                                            <span className="truncate">{r.text ? `${r.emoji ? r.emoji + ' ' : ''}${r.text}` : r.emoji} <span className="text-stone-400">bij {r.bookTitle}</span></span>
+                                                        </button>
+                                                    );
+                                                })}
+                                            </div>
+                                        </section>
+                                    )}
+
+                                    {friends.length === 0 ? (
+                                        <div className="bg-white border border-stone-200 rounded-3xl p-6 text-center">
+                                            <Heart size={36} className="text-stone-300 mx-auto mb-3"/>
+                                            <p className="font-bold text-stone-700">Je volgt nog niemand</p>
+                                            <p className="text-sm text-stone-500 mt-1">{others.length ? 'Volg hieronder een lezer om te zien wat die leest.' : 'Vrienden verschijnen hier zodra ze jouw e-mailadres toevoegen in hun privacy-instellingen (Beheer).'}</p>
+                                        </div>
+                                    ) : friendFeed.loading ? (
+                                        <div className="py-10 flex justify-center text-stone-500 font-bold gap-2"><Loader2 className="animate-spin text-amber-500"/> Laden...</div>
+                                    ) : friendFeed.items.length === 0 ? (
+                                        <div className="bg-white border border-stone-200 rounded-3xl p-6 text-center text-stone-500 text-sm">De mensen die je volgt, lezen op dit moment niets en lazen de laatste maanden niets uit.</div>
+                                    ) : (
+                                        <div className="space-y-4">
+                                            {friendFeed.items.map(item => {
+                                                const pct = item.book.totalPages > 0 ? Math.min(100, Math.round((item.book.pagesRead / item.book.totalPages) * 100)) : 0;
+                                                const itemReactions = reactions.filter(r => r.bookId === item.book.id && r.toUid === item.friend.uid);
+                                                return (
+                                                    <article key={item.key} className="bg-white border border-stone-200 rounded-3xl p-4 sm:p-5">
+                                                        <div className="flex gap-4">
+                                                            <div className="w-20 sm:w-24 aspect-[2/3] book-cover relative overflow-hidden bg-stone-200 flex-shrink-0">
+                                                                {item.book.cover ? <img src={item.book.cover} alt="" className="absolute inset-0 w-full h-full object-cover" /> : <div className="absolute inset-0 flex items-center justify-center"><Book className="text-stone-400" size={22}/></div>}
+                                                            </div>
+                                                            <div className="flex-1 min-w-0">
+                                                                <p className="text-sm text-stone-500"><span className="font-bold text-stone-800">{item.friend.name}</span> {item.kind === 'finished' ? 'las uit' : 'leest'}</p>
+                                                                <p className="font-extrabold text-stone-800 text-lg leading-tight mt-0.5">{item.book.title}</p>
+                                                                <p className="text-sm text-stone-500">{item.book.author}</p>
+                                                                {item.kind === 'finished' ? (
+                                                                    <>
+                                                                        {item.book.rating > 0 && <div className="flex gap-0.5 mt-2">{[1, 2, 3, 4, 5].map(n => <Star key={n} size={14} className={n <= item.book.rating ? 'text-amber-500 fill-amber-500' : 'text-stone-300'} />)}</div>}
+                                                                        {item.book.review && <p className="text-sm text-stone-600 mt-2 line-clamp-3">"{item.book.review}"</p>}
+                                                                    </>
+                                                                ) : (
+                                                                    <div className="mt-2 max-w-xs"><div className="flex justify-between text-[11px] font-bold text-stone-500 mb-1"><span>{item.book.pagesRead} / {item.book.totalPages || '?'}</span><span>{pct}%</span></div><div className="w-full bg-stone-200 rounded-full h-1.5"><div className="h-full bg-amber-500 rounded-full" style={{ width: `${pct}%` }}></div></div></div>
+                                                                )}
+                                                            </div>
+                                                        </div>
+                                                        <div className="flex flex-wrap items-center gap-1.5 mt-4">
+                                                            {EMOJIS.slice(0, 3).map(e => {
+                                                                const count = itemReactions.filter(r => r.emoji === e && !r.text).length;
+                                                                const mine = itemReactions.some(r => r.emoji === e && !r.text && r.fromUid === user.uid);
+                                                                return <button key={e} onClick={() => handleReactEmoji(item, e)} className={`px-2.5 py-1 rounded-full text-sm border ${mine ? 'bg-amber-50 border-amber-300' : 'bg-stone-50 border-stone-200 hover:border-stone-400'}`} aria-pressed={mine}>{e}{count ? <span className="text-xs font-bold text-stone-600 ml-1">{count}</span> : null}</button>;
+                                                            })}
+                                                            <button onClick={() => handleWantToRead(item)} className="px-3 py-1 rounded-full text-xs font-bold border bg-stone-50 border-stone-200 hover:border-amber-400 text-stone-700 flex items-center gap-1"><BookmarkPlus size={13}/> Wil ik ook lezen</button>
+                                                        </div>
+                                                        {itemReactions.filter(r => r.text).length > 0 && (
+                                                            <div className="mt-3 space-y-1">
+                                                                {itemReactions.filter(r => r.text).slice(0, 5).reverse().map(r => <p key={r.id} className="text-sm text-stone-700"><span className="font-bold">{r.fromName}</span> {r.text}</p>)}
+                                                            </div>
+                                                        )}
+                                                        <form onSubmit={(e) => { e.preventDefault(); handleComment(item); }} className="flex gap-2 mt-3">
+                                                            <input value={commentDrafts[item.key] || ''} onChange={e => setCommentDrafts(d => ({ ...d, [item.key]: e.target.value }))} placeholder={`Reageer op ${item.friend.name}...`} className="flex-1 border border-stone-200 rounded-xl px-3 py-2 bg-stone-50 outline-none text-sm" />
+                                                            <button type="submit" disabled={!(commentDrafts[item.key] || '').trim()} className="bg-amber-500 text-white px-3 rounded-xl disabled:opacity-40" aria-label="Versturen"><Send size={16}/></button>
+                                                        </form>
+                                                    </article>
+                                                );
+                                            })}
+                                        </div>
+                                    )}
+
+                                    {displayCommunityUsers.length > 0 && (
+                                        <section>
+                                            <h3 className="font-extrabold text-stone-800 mb-3">Lezers</h3>
+                                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                                {displayCommunityUsers.map(u => {
+                                                    const isF = following.includes(u.uid);
+                                                    return (
+                                                        <div key={u.uid} className="bg-white border border-stone-200 rounded-2xl p-3 flex items-center gap-3">
+                                                            <div className="w-10 h-10 rounded-full bg-stone-200 flex items-center justify-center font-extrabold text-stone-600">{(u.name || '?').charAt(0).toUpperCase()}</div>
+                                                            <p className="font-bold text-stone-800 flex-1 truncate">{u.name}</p>
+                                                            <button onClick={() => handleToggleFollow(u.uid)} className={`text-xs font-bold px-3 py-1.5 rounded-lg flex items-center gap-1 ${isF ? 'bg-stone-100 text-stone-700 border border-stone-200' : 'bg-amber-500 text-white'}`}>{isF ? <><UserMinus size={13}/> Ontvolgen</> : <><UserPlus size={13}/> Volgen</>}</button>
+                                                        </div>
+                                                    );
+                                                })}
+                                            </div>
+                                        </section>
+                                    )}
+                                </div>
+                            );
+                        })()}
+
                         {activeTab === 'uitdagingen' && (() => {
                             const st = computeReaderStats(myBooks, myLogs);
                             const list = BADGES.map(b => { const value = st[b.stat] || 0; return { ...b, value, earned: value >= b.target, ratio: Math.min(1, value / b.target) }; });
@@ -2905,6 +3365,19 @@ function BoekenApp() {
                                         <h2 className="text-3xl sm:text-5xl font-bold text-stone-800">Badges</h2>
                                         <p className="text-stone-600 mt-2">Je hebt er {earned.length} van de {list.length} verdiend.</p>
                                     </div>
+
+                                    {(() => {
+                                        const mc = computeMonthlyChallenge(myBooks, myLogs);
+                                        return (
+                                            <section className={`rounded-3xl p-5 sm:p-6 ${mc.done ? 'brand-tile text-white' : 'bg-white border border-stone-200'}`}>
+                                                <p className={`text-sm font-bold ${mc.done ? 'text-white/85' : 'text-amber-600'}`}>Uitdaging van {mc.monthName}</p>
+                                                <h3 className={`text-2xl font-extrabold mt-1 ${mc.done ? 'text-white' : 'text-stone-800'}`}>{mc.title}</h3>
+                                                <p className={`mt-1 ${mc.done ? 'text-white/90' : 'text-stone-600'}`}>{mc.desc}</p>
+                                                <div className={`w-full rounded-full h-2.5 mt-4 overflow-hidden ${mc.done ? 'bg-black/20' : 'bg-stone-200'}`}><div className="h-full rounded-full" style={{ width: `${Math.round(mc.ratio * 100)}%`, backgroundColor: mc.done ? '#FFFFFF' : '#F59E0B' }}></div></div>
+                                                <p className={`text-sm font-bold mt-2 ${mc.done ? 'text-white' : 'text-stone-500'}`}>{mc.done ? 'Gehaald! 🎉' : `${Math.min(mc.value, mc.target).toLocaleString('nl-BE')} / ${mc.target.toLocaleString('nl-BE')}, nog ${mc.daysLeft} dag${mc.daysLeft === 1 ? '' : 'en'} deze maand`}</p>
+                                            </section>
+                                        );
+                                    })()}
 
                                     {nextUp.length > 0 && (
                                         <section>
@@ -3045,6 +3518,10 @@ function BoekenApp() {
                     </div>
                 </main>
             </div>
+
+            {/* Heb ik dit al? */}
+            {checkScanOpen && <IsbnScanner onDetected={handleCheckIsbn} onClose={() => setCheckScanOpen(false)} />}
+            {checkResult && <HaveItModal result={checkResult} shelves={shelves} onClose={() => setCheckResult(null)} onScanAgain={() => { setCheckResult(null); setCheckScanOpen(true); }} onAddWishlist={handleCheckAddWishlist} onAddShelf={handleCheckAddShelf} onOpenBook={(b) => openBook(b)} />}
 
             {/* Wat lees ik hierna? */}
             {isWhatNextOpen && <WhatNextModal books={myBooks.concat(impBooks)} shelves={shelves} onClose={() => setIsWhatNextOpen(false)} onOpenBook={openBook} />}
@@ -3446,7 +3923,7 @@ function BoekenApp() {
                                                     if (newPages > origPages) {
                                                         const todayStr = getTodayString();
                                                         await setDoc(doc(db, 'artifacts', appId, 'users', ownerUid, 'readingLog', `${todayStr}_${selectedBook.id}`), {
-                                                            date: todayStr, bookId: selectedBook.id, title: selectedBook.title, cover: coverForLog(selectedBook.cover)
+                                                            date: todayStr, bookId: selectedBook.id, title: selectedBook.title, cover: coverForLog(selectedBook.cover), pages: newPages
                                                         }, { merge: true });
                                                         logActivity('read_pages', { title: selectedBook.title, pagesRead: newPages });
                                                     }
@@ -3471,8 +3948,62 @@ function BoekenApp() {
                                                     </div>
                                                 )}
 
+                                                {/* Bibliotheekboek: terugbrengdatum + agenda */}
+                                                {selectedBook.isBorrowed && selectedBook.borrowedDueDate && (() => {
+                                                    const days = Math.round((new Date(selectedBook.borrowedDueDate + 'T12:00:00') - new Date(getTodayString() + 'T12:00:00')) / DAY_MS);
+                                                    const late = days < 0;
+                                                    return (
+                                                        <div className={`rounded-2xl p-4 flex items-center justify-between gap-3 border ${late ? 'bg-red-50 border-red-200' : days <= 3 ? 'bg-orange-50 border-orange-200' : 'bg-stone-50 border-stone-200'}`}>
+                                                            <div>
+                                                                <p className={`text-sm font-bold ${late ? 'text-red-700' : 'text-stone-800'}`}>{late ? `${-days} dag(en) te laat` : days === 0 ? 'Vandaag terugbrengen' : days === 1 ? 'Morgen terugbrengen' : `Terugbrengen over ${days} dagen`}</p>
+                                                                <p className="text-xs text-stone-500">{new Date(selectedBook.borrowedDueDate + 'T12:00:00').toLocaleDateString('nl-BE', { weekday: 'long', day: 'numeric', month: 'long' })}</p>
+                                                            </div>
+                                                            <button onClick={() => handleDueDateToCalendar(selectedBook)} className="text-xs bg-white border border-stone-200 text-stone-700 px-3 py-2 rounded-lg font-bold flex items-center gap-1.5 flex-shrink-0"><CalendarPlus size={14}/> Zet in agenda</button>
+                                                        </div>
+                                                    );
+                                                })()}
+
+                                                {/* Gestopt */}
+                                                {isStopped(selectedBook) && (
+                                                    <div className="bg-stone-50 border border-stone-200 rounded-2xl p-4">
+                                                        <p className="font-bold text-stone-800 flex items-center gap-2"><CircleSlash size={16} className="text-stone-500"/> Gestopt met lezen{selectedBook.pagesRead ? ` op ${selectedBook.format === 'audio' ? 'min.' : 'p.'} ${selectedBook.pagesRead}` : ''}</p>
+                                                        {selectedBook.stoppedReason && <p className="text-sm text-stone-600 mt-1">"{selectedBook.stoppedReason}"</p>}
+                                                        {selectedBook.stoppedAt && <p className="text-xs text-stone-500 mt-1">Sinds {new Date(selectedBook.stoppedAt).toLocaleDateString('nl-BE', { day: 'numeric', month: 'long', year: 'numeric' })}</p>}
+                                                        <button onClick={handleResumeReading} className="mt-3 text-sm bg-amber-500 hover:bg-amber-600 text-white px-4 py-2 rounded-xl font-bold flex items-center gap-1.5"><Play size={14} fill="currentColor"/> Toch verder lezen</button>
+                                                    </div>
+                                                )}
+
+                                                {/* Wanneer ben ik klaar? */}
+                                                {(() => {
+                                                    const est = estimateFinish(selectedBook, selectedBook._ownerUid ? impLogs : myLogs);
+                                                    if (!est) return null;
+                                                    const unit = selectedBook.format === 'audio' ? 'min.' : "pagina's";
+                                                    return (
+                                                        <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex items-center gap-3">
+                                                            <div className="bg-amber-500 text-white p-2 rounded-full flex-shrink-0"><Hourglass size={18}/></div>
+                                                            <div>
+                                                                <p className="font-bold text-amber-900">Je hebt dit boek uit rond {formatShortDate(est.date)}</p>
+                                                                <p className="text-xs text-amber-800">Aan je tempo van ongeveer {Math.max(1, Math.round(est.perDay))} {unit} per dag, nog {est.daysLeft} dag{est.daysLeft === 1 ? '' : 'en'}.</p>
+                                                            </div>
+                                                        </div>
+                                                    );
+                                                })()}
+
+                                                {/* Reacties van vrienden op dit boek */}
+                                                {!selectedBook._ownerUid && reactions.some(r => r.bookId === selectedBook.id && r.toUid === user.uid) && (
+                                                    <div className="bg-white border border-stone-200 rounded-2xl p-4">
+                                                        <p className="font-bold text-stone-800 mb-2 flex items-center gap-2"><MessageCircle size={16} className="text-amber-500"/> Reacties van vrienden</p>
+                                                        <div className="space-y-1.5">
+                                                            {reactions.filter(r => r.bookId === selectedBook.id && r.toUid === user.uid).slice(0, 8).map(r => (
+                                                                <p key={r.id} className="text-sm text-stone-700"><span className="font-bold">{r.fromName}</span> {r.text ? <>{r.emoji ? r.emoji + ' ' : ''}{r.text}</> : r.emoji}</p>
+                                                            ))}
+                                                        </div>
+                                                    </div>
+                                                )}
+
                                                 {isBookFinished(selectedBook) && (
                                                     <div className="bg-amber-50 p-4 rounded-2xl border border-amber-200">
+                                                        {timesRead(selectedBook) > 1 && <p className="text-xs font-bold text-amber-800 mb-2 flex items-center gap-1"><RotateCcw size={12}/> {timesRead(selectedBook)} keer gelezen{selectedBook.reads && selectedBook.reads.length ? ` (eerder: ${selectedBook.reads.map(r => new Date(r.finishedAt).getFullYear()).join(', ')})` : ''}</p>}
                                                         <h4 className="font-bold text-amber-900 mb-2 flex items-center gap-2"><Star size={16}/> Jouw Beoordeling</h4>
                                                         <div className="flex gap-1 mb-3">
                                                             {[1,2,3,4,5].map(star => (
@@ -3480,8 +4011,26 @@ function BoekenApp() {
                                                             ))}
                                                         </div>
                                                         <textarea value={selectedBook.review || ''} onChange={e => setSelectedBook({...selectedBook, review: e.target.value})} placeholder="Wat vond je van dit boek? (Optioneel)" className="w-full bg-white border border-amber-200 rounded-xl p-3 text-sm resize-none h-20 outline-none focus:border-amber-400"></textarea>
-                                                        <button onClick={handleUpdateReview} className="mt-2 text-xs font-bold bg-amber-200 text-amber-800 px-3 py-1.5 rounded-lg hover:bg-amber-300 transition-colors">Beoordeling Opslaan</button>
+                                                        <div className="flex flex-wrap gap-2 mt-2">
+                                                            <button onClick={handleUpdateReview} className="text-xs font-bold bg-amber-200 text-amber-800 px-3 py-1.5 rounded-lg hover:bg-amber-300 transition-colors">Beoordeling Opslaan</button>
+                                                            <button onClick={() => requestConfirm(`"${selectedBook.title}" opnieuw lezen? Je huidige leesbeurt en beoordeling worden bewaard in je geschiedenis.`, handleReread)} className="text-xs font-bold bg-white border border-amber-200 text-amber-800 px-3 py-1.5 rounded-lg flex items-center gap-1"><RotateCcw size={12}/> Opnieuw lezen</button>
+                                                        </div>
                                                     </div>
+                                                )}
+
+                                                {!isBookFinished(selectedBook) && !isStopped(selectedBook) && selectedBook.shelfId !== 'wishlist' && (parseInt(selectedBook.pagesRead) || 0) > 0 && (
+                                                    stopFormOpen ? (
+                                                        <form onSubmit={handleStopReading} className="bg-stone-50 border border-stone-200 rounded-2xl p-4 space-y-2">
+                                                            <label className="block text-sm font-bold text-stone-700" htmlFor="stop-reason">Waarom stop je? (optioneel)</label>
+                                                            <input id="stop-reason" value={stopReason} onChange={e => setStopReason(e.target.value)} placeholder="Bv. kon me niet boeien" className="w-full border border-stone-200 rounded-xl px-3 py-2 bg-white outline-none text-sm" />
+                                                            <div className="flex gap-2 justify-end">
+                                                                <button type="button" onClick={() => setStopFormOpen(false)} className="text-sm font-bold text-stone-600 px-3 py-2 rounded-lg hover:bg-stone-100">Annuleren</button>
+                                                                <button type="submit" className="text-sm font-bold bg-stone-800 text-white px-4 py-2 rounded-lg">Gestopt met lezen</button>
+                                                            </div>
+                                                        </form>
+                                                    ) : (
+                                                        <button onClick={() => setStopFormOpen(true)} className="self-start text-xs font-bold text-stone-500 hover:text-stone-800 flex items-center gap-1.5"><CircleSlash size={13}/> Ik stop met dit boek</button>
+                                                    )
                                                 )}
 
                                                 <form onSubmit={handleUpdateProgress} className="bg-white p-5 rounded-2xl border border-stone-200 shadow-sm mt-auto">
@@ -3972,9 +4521,10 @@ const computeReaderStats = (books, logs) => {
     const months = {};
     finished.forEach(b => { const d = finishedDate(b); if (d) { const k = `${d.getFullYear()}-${d.getMonth()}`; months[k] = (months[k] || 0) + 1; } });
     const notes = own.reduce((acc, b) => acc.concat(b.notes || []), []);
+    const rereads = own.reduce((n, b) => n + (b.reads ? b.reads.filter(r => r.finishedAt).length : 0), 0);
     return {
         owned: own.length,
-        finished: finished.length,
+        finished: finished.length + rereads,
         pages: finished.filter(b => b.format !== 'audio').reduce((s, b) => s + (parseInt(b.totalPages) || 0), 0),
         bigBook: finished.filter(b => b.format !== 'audio' && parseInt(b.totalPages) >= 500).length,
         authors: new Set(finished.map(b => (b.author || '').trim().toLowerCase()).filter(a => a && !a.startsWith('onbekend'))).size,
@@ -4014,6 +4564,163 @@ const BADGES = [
     { id: 'gul', name: 'Gulle gever', desc: 'Leen een boek uit aan iemand.', icon: Share2, stat: 'lent', target: 1 },
 ];
 
+// ---------- Gestopt & herlezen ----------
+const isStopped = (b) => b && b.status === 'gestopt';
+const timesRead = (b) => (b.reads ? b.reads.length : 0) + (isFinishedBook(b) ? 1 : 0);
+
+// ---------- Wanneer ben je klaar? ----------
+// Logboek-items bewaren sinds v13.1 ook de stand ('pages'). Daarmee berekenen we het tempo
+// over de laatste 30 dagen; zonder die gegevens schatten we op basis van de eerste leesdag.
+const DAY_MS = 86400000;
+const estimateFinish = (book, logs) => {
+    const total = parseInt(book.totalPages) || 0;
+    const read = parseInt(book.pagesRead) || 0;
+    if (!total || read <= 0 || read >= total || isStopped(book)) return null;
+    const own = logs.filter(l => l.bookId === book.id).sort((a, b) => a.date.localeCompare(b.date));
+    if (own.length === 0) return null;
+    const today = new Date(); today.setHours(12, 0, 0, 0);
+    const recent = own.filter(l => typeof l.pages === 'number' && (today - new Date(l.date + 'T12:00:00')) / DAY_MS <= 30);
+    let perDay = null;
+    if (recent.length >= 2) {
+        const first = recent[0], last = recent[recent.length - 1];
+        const span = Math.max(1, Math.round((new Date(last.date + 'T12:00:00') - new Date(first.date + 'T12:00:00')) / DAY_MS));
+        const delta = last.pages - first.pages;
+        if (delta > 0) perDay = delta / span;
+    }
+    if (!perDay) {
+        const since = Math.max(1, Math.round((today - new Date(own[0].date + 'T12:00:00')) / DAY_MS) + 1);
+        perDay = read / since;
+    }
+    if (!perDay || perDay <= 0) return null;
+    const daysLeft = Math.max(1, Math.ceil((total - read) / perDay));
+    if (daysLeft > 730) return null;
+    const date = new Date(today.getTime() + daysLeft * DAY_MS);
+    return { perDay, daysLeft, date };
+};
+const formatShortDate = (d) => d.toLocaleDateString('nl-BE', { day: 'numeric', month: 'short' });
+
+// ---------- Uitdaging van de maand ----------
+const MONTHLY_CHALLENGES = [
+    { id: 'twee', title: 'Twee boeken uit', desc: 'Lees deze maand 2 boeken helemaal uit.', target: 2, measure: (c) => c.finished.length },
+    { id: 'nieuweauteur', title: 'Een nieuwe stem', desc: 'Lees een boek uit van een auteur die je nog nooit las.', target: 1, measure: (c) => c.finished.filter(b => !c.earlierAuthors.has((b.author || '').trim().toLowerCase())).length },
+    { id: 'leesdagen', title: 'Vijftien leesdagen', desc: 'Lees op 15 verschillende dagen deze maand.', target: 15, measure: (c) => c.days },
+    { id: 'dik', title: 'Een stevige pil', desc: "Lees een boek van 400+ pagina's uit.", target: 1, measure: (c) => c.finished.filter(b => b.format !== 'audio' && parseInt(b.totalPages) >= 400).length },
+    { id: 'formaat', title: 'Eens anders', desc: 'Lees een e-book of luister een audioboek uit.', target: 1, measure: (c) => c.finished.filter(b => b.format === 'ebook' || b.format === 'audio').length },
+    { id: 'paginas', title: "800 pagina's", desc: "Lees samen 800 pagina's uit deze maand.", target: 800, measure: (c) => c.finished.filter(b => b.format !== 'audio').reduce((s, b) => s + (parseInt(b.totalPages) || 0), 0) },
+    { id: 'reeks', title: 'Verder in de reeks', desc: 'Lees een boek uit dat deel is van een reeks.', target: 1, measure: (c) => c.finished.filter(b => b.seriesName).length },
+    { id: 'week', title: 'Een week aan één stuk', desc: 'Lees 7 dagen op rij deze maand.', target: 7, measure: (c) => c.streak },
+];
+
+const computeMonthlyChallenge = (books, logs, now = new Date()) => {
+    const y = now.getFullYear(), m = now.getMonth();
+    const ch = MONTHLY_CHALLENGES[(y * 12 + m) % MONTHLY_CHALLENGES.length];
+    const st = computeReaderStats(books, logs);
+    const inMonth = (d) => d && d.getFullYear() === y && d.getMonth() === m;
+    const allFinished = [];
+    books.filter(b => b.shelfId !== 'wishlist').forEach(b => {
+        if (isFinishedBook(b)) allFinished.push({ ...b, _fd: st.finishedDate(b) });
+        (b.reads || []).forEach(r => { if (r.finishedAt) allFinished.push({ ...b, _fd: new Date(r.finishedAt) }); });
+    });
+    const finished = allFinished.filter(b => inMonth(b._fd));
+    const monthStart = new Date(y, m, 1);
+    const earlierAuthors = new Set(allFinished.filter(b => b._fd && b._fd < monthStart).map(b => (b.author || '').trim().toLowerCase()));
+    const prefix = `${y}-${String(m + 1).padStart(2, '0')}-`;
+    const dates = Array.from(new Set(logs.map(l => l.date).filter(d => d.startsWith(prefix)))).sort();
+    let streak = 0, run = 0, prev = null;
+    dates.forEach(d => { const cur = new Date(d + 'T12:00:00'); run = prev && Math.round((cur - prev) / DAY_MS) === 1 ? run + 1 : 1; streak = Math.max(streak, run); prev = cur; });
+    const value = ch.measure({ finished, earlierAuthors, days: dates.length, streak });
+    const daysInMonth = new Date(y, m + 1, 0).getDate();
+    return { ...ch, value, done: value >= ch.target, ratio: Math.min(1, value / ch.target), daysLeft: daysInMonth - now.getDate(), monthName: now.toLocaleDateString('nl-BE', { month: 'long' }) };
+};
+
+// ---------- Agenda-herinnering (.ics) ----------
+// Een PWA kan geen meldingen plannen als de app dicht is; je agenda wel.
+const makeDueDateIcs = (book, dueDate, placeName) => {
+    const d = dueDate.replace(/-/g, '');
+    const next = new Date(dueDate + 'T12:00:00'); next.setDate(next.getDate() + 1);
+    const dEnd = toDateString(next).replace(/-/g, '');
+    const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+/, '');
+    const esc = (t) => String(t || '').replace(/([,;\\])/g, '\\$1').replace(/\n/g, '\\n');
+    return [
+        'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//BoekenPlank//NL', 'CALSCALE:GREGORIAN',
+        'BEGIN:VEVENT',
+        `UID:boekenplank-${book.id}-${d}@boekenplank`,
+        `DTSTAMP:${stamp}`,
+        `DTSTART;VALUE=DATE:${d}`,
+        `DTEND;VALUE=DATE:${dEnd}`,
+        `SUMMARY:${esc(`Terugbrengen: ${book.title}`)}`,
+        `DESCRIPTION:${esc(`Breng "${book.title}" terug${placeName ? ' naar ' + placeName : ''}. (BoekenPlank)`)}`,
+        'BEGIN:VALARM', 'ACTION:DISPLAY', `DESCRIPTION:${esc(`Morgen terugbrengen: ${book.title}`)}`, 'TRIGGER;RELATED=START:-PT15H', 'END:VALARM',
+        'END:VEVENT', 'END:VCALENDAR', ''
+    ].join('\r\n');
+};
+
+// ---------- "Heb ik dit al?" ----------
+function HaveItModal({ result, shelves, onClose, onScanAgain, onAddWishlist, onAddShelf, onOpenBook }) {
+    const { loading, isbn, matches, info } = result;
+    const where = (b) => b.shelfId === 'wishlist' ? 'op je wensenlijst' : (shelves.find(s => s.id === b.shelfId) ? `in "${shelves.find(s => s.id === b.shelfId).name}"` : 'in je kast');
+    const status = (b) => {
+        if (isStopped(b)) return 'Gestopt met lezen';
+        if (isFinishedBook(b)) return timesRead(b) > 1 ? `Gelezen (${timesRead(b)}×)` : 'Gelezen';
+        if ((parseInt(b.pagesRead) || 0) > 0) return `Bezig: ${Math.round((b.pagesRead / (b.totalPages || 1)) * 100)}%`;
+        return 'Nog niet gelezen';
+    };
+    const has = matches && matches.length > 0;
+    return (
+        <div className="fixed inset-0 bg-black/80 flex items-end sm:items-center justify-center sm:p-4 z-[140] backdrop-blur-sm" onClick={onClose}>
+            <div className="bg-white rounded-t-3xl sm:rounded-3xl w-full max-w-md shadow-2xl animate-fade-in max-h-[92dvh] overflow-y-auto" onClick={e => e.stopPropagation()}>
+                <div className="flex justify-between items-center p-5 pb-2">
+                    <h3 className="text-xl font-extrabold text-stone-800">Heb ik dit al?</h3>
+                    <button onClick={onClose} className="text-stone-400 hover:text-stone-700 p-1.5 rounded-full" aria-label="Sluiten"><X size={22} /></button>
+                </div>
+                <div className="px-5 pb-5">
+                    {loading ? (
+                        <div className="py-10 flex flex-col items-center gap-3 text-stone-500 font-bold"><Loader2 className="animate-spin text-amber-500" size={28}/> ISBN {isbn} opzoeken...</div>
+                    ) : has ? (
+                        <>
+                            <div className="flex items-center gap-3 bg-green-50 border border-green-200 rounded-2xl p-4 mb-4">
+                                <div className="bg-green-500 text-white rounded-full p-2 flex-shrink-0"><Check size={22} strokeWidth={3}/></div>
+                                <div><p className="font-extrabold text-green-800 text-lg leading-tight">Ja, die heb je al</p><p className="text-sm text-green-700">Niet nog eens kopen.</p></div>
+                            </div>
+                            <div className="space-y-2">
+                                {matches.map(b => (
+                                    <button key={b.id} onClick={() => onOpenBook(b)} className="w-full flex items-center gap-3 p-2 rounded-xl border border-stone-200 bg-stone-50 hover:border-amber-400 text-left">
+                                        <div className="w-12 aspect-[2/3] relative overflow-hidden book-cover bg-stone-200 flex-shrink-0">{b.cover && <img src={b.cover} alt="" className="absolute inset-0 w-full h-full object-cover" />}</div>
+                                        <div className="min-w-0">
+                                            <p className="font-bold text-stone-800 truncate">{b.title}</p>
+                                            <p className="text-xs text-stone-500">{status(b)}, {where(b)}{b._owner ? ` (van ${b._owner})` : ''}</p>
+                                        </div>
+                                    </button>
+                                ))}
+                            </div>
+                        </>
+                    ) : (
+                        <>
+                            <div className="flex items-center gap-3 bg-amber-50 border border-amber-200 rounded-2xl p-4 mb-4">
+                                <div className="bg-amber-500 text-white rounded-full p-2 flex-shrink-0"><Book size={22}/></div>
+                                <div><p className="font-extrabold text-amber-900 text-lg leading-tight">Nog niet in je kast</p><p className="text-sm text-amber-800">Ook niet op je wensenlijst.</p></div>
+                            </div>
+                            {info && info.found ? (
+                                <div className="flex gap-3 items-start mb-4">
+                                    <div className="w-16 aspect-[2/3] relative overflow-hidden book-cover bg-stone-200 flex-shrink-0">{info.cover && <img src={info.cover} alt="" className="absolute inset-0 w-full h-full object-cover" />}</div>
+                                    <div className="min-w-0"><p className="font-bold text-stone-800">{info.title}</p><p className="text-sm text-stone-500">{info.author}</p>{info.totalPages ? <p className="text-xs text-stone-500 mt-1">{info.totalPages} pagina's</p> : null}</div>
+                                </div>
+                            ) : (
+                                <p className="text-sm text-stone-500 mb-4">ISBN {isbn}. {navigator.onLine ? 'De gegevens van dit boek zijn online niet gevonden.' : 'Je bent offline, dus de titel kon niet opgezocht worden.'}</p>
+                            )}
+                            <div className="grid grid-cols-2 gap-2">
+                                <button onClick={onAddWishlist} className="bg-amber-500 hover:bg-amber-600 text-white py-3 rounded-xl font-bold text-sm flex items-center justify-center gap-1.5"><Star size={16}/> Op wensenlijst</button>
+                                <button onClick={onAddShelf} className="bg-white border border-stone-200 hover:border-stone-400 text-stone-700 py-3 rounded-xl font-bold text-sm flex items-center justify-center gap-1.5"><Plus size={16}/> In mijn kast</button>
+                            </div>
+                        </>
+                    )}
+                    {!loading && <button onClick={onScanAgain} className="w-full mt-3 py-3 rounded-xl font-bold text-sm text-stone-600 hover:bg-stone-100 flex items-center justify-center gap-2"><ScanSearch size={16}/> Nog een boek checken</button>}
+                </div>
+            </div>
+        </div>
+    );
+}
+
 // ---------- "Wat lees ik hierna?" ----------
 function WhatNextModal({ books, shelves, onClose, onOpenBook }) {
     const [format, setFormat] = useState('alle');
@@ -4030,14 +4737,14 @@ function WhatNextModal({ books, shelves, onClose, onOpenBook }) {
             const done = list.filter(isFinishedBook).map(b => parseFloat(b.seriesNumber)).filter(n => !isNaN(n));
             if (!done.length) return;
             const maxDone = Math.max(...done);
-            const next = list.filter(b => !isFinishedBook(b) && parseFloat(b.seriesNumber) > maxDone).sort((a, b) => parseFloat(a.seriesNumber) - parseFloat(b.seriesNumber))[0];
+            const next = list.filter(b => !isFinishedBook(b) && !isStopped(b) && parseFloat(b.seriesNumber) > maxDone).sort((a, b) => parseFloat(a.seriesNumber) - parseFloat(b.seriesNumber))[0];
             if (next) out.push(next);
         });
         return out.slice(0, 4);
     })();
 
     const candidates = books.filter(b => {
-        if (isFinishedBook(b)) return false;
+        if (isFinishedBook(b) || isStopped(b)) return false;
         if ((parseInt(b.pagesRead) || 0) > 0) return false;
         if (b.shelfId === 'wishlist' && !includeWishlist) return false;
         if (format !== 'alle' && (b.format || 'fysiek') !== format) return false;
@@ -4231,6 +4938,13 @@ function BookList({ books, onSelect, isDragMode, onDragStart, allLibraries }) {
                                 {book.format === 'audio' && (<div className="bg-purple-500 text-white p-1.5 rounded-full shadow-md"><Headphones size={12} /></div>)}
                                 {book.format === 'ebook' && (<div className="bg-blue-500 text-white p-1.5 rounded-full shadow-md"><Tablet size={12} /></div>)}
                             </div>
+
+                            {book.status === 'gestopt' && (
+                                <div className="absolute bottom-1.5 left-1.5 bg-stone-900/85 text-white px-1.5 py-0.5 rounded text-[9px] font-bold z-10 flex items-center gap-1"><CircleSlash size={9}/> Gestopt</div>
+                            )}
+                            {book.reads && book.reads.length > 0 && (
+                                <div className="absolute bottom-1.5 right-1.5 bg-amber-500 text-white px-1.5 py-0.5 rounded text-[9px] font-bold z-10 flex items-center gap-0.5"><RotateCcw size={9}/> {book.reads.length + (isFinished ? 1 : 0)}×</div>
+                            )}
 
                             {/* Voltooid / Uitleen Icoontjes rechts */}
                             <div className="absolute top-1.5 right-1.5 flex flex-col gap-1">
