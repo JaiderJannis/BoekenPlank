@@ -10,7 +10,7 @@
     <meta name="application-name" content="BoekenPlank">
 
     <!-- Kleur van de statusbalk bovenaan de telefoon (komt overeen met bg-stone-100) -->
-    <meta name="theme-color" content="#f5f5f4">
+    <meta name="theme-color" content="#2A1F15">
     <meta name="apple-mobile-web-app-status-bar-style" content="default">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="mobile-web-app-capable" content="yes">
@@ -28,8 +28,46 @@
     <!-- Web App Manifest (nodig om de app op Android te installeren) -->
     <link rel="manifest" href="manifest.webmanifest">
 
+    <!-- Lettertypes: Literata (boekletter) voor titels, Figtree voor de interface -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700;800;900&family=Literata:ital,opsz,wght@0,7..72,400;0,7..72,600;0,7..72,700;0,7..72,800;1,7..72,400;1,7..72,600&display=swap" rel="stylesheet">
+
     <!-- Tailwind CSS voor de styling -->
     <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        // BoekenPlank thema: linnen papier, notenbruine inkt, flessengroen en messing.
+        // De bestaande klassen (stone/amber/orange/red) worden hier op het nieuwe palet gezet.
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Figtree', 'system-ui', 'sans-serif'],
+                        serif: ['Literata', 'Georgia', 'serif'],
+                    },
+                    colors: {
+                        white: '#FCF8EF',
+                        stone: { 50: '#F7F1E3', 100: '#EFE6D2', 200: '#E2D5BA', 300: '#CDBB98', 400: '#A8957A', 500: '#7F6D58', 600: '#5F5040', 700: '#45392D', 800: '#2B2118', 900: '#2A1F15', 950: '#1A130C' },
+                        amber: { 50: '#EEF2EA', 100: '#DCE6D7', 200: '#BACDB3', 300: '#8FAE88', 400: '#5F8A63', 500: '#3A5A45', 600: '#2F4A3A', 700: '#263D30', 800: '#1E3026', 900: '#16241C' },
+                        orange: { 50: '#FAF3E3', 100: '#F3E6C8', 200: '#E8D09C', 300: '#DDB872', 400: '#CFA24E', 500: '#B8893B', 600: '#9A6F2B', 700: '#7A5722', 800: '#5C421A', 900: '#3F2D12' },
+                        red: { 50: '#F6EAE5', 100: '#EFD5CE', 200: '#E2B5AA', 300: '#CF8C7E', 400: '#B9655A', 500: '#9B3B32', 600: '#7A2E2A', 700: '#5F2420', 800: '#451A17', 900: '#2E110F' },
+                        green: { 50: '#EEF3EC', 100: '#DCE8D8', 200: '#B9D1B2', 300: '#93B88B', 400: '#6A9A68', 500: '#4E7A55', 600: '#3F6646', 700: '#335238', 800: '#283F2C', 900: '#1D2E21' },
+                        wood: { light: '#8A6240', DEFAULT: '#6B4A2E', dark: '#3B2A1C' },
+                    },
+                    boxShadow: {
+                        sm: '0 1px 2px rgba(43,33,24,.08)',
+                        DEFAULT: '0 1px 3px rgba(43,33,24,.12), 0 1px 2px rgba(43,33,24,.06)',
+                        md: '0 4px 10px -2px rgba(43,33,24,.12), 0 2px 4px -2px rgba(43,33,24,.08)',
+                        lg: '0 10px 20px -6px rgba(43,33,24,.22)',
+                        xl: '0 18px 30px -10px rgba(43,33,24,.28)',
+                        '2xl': '0 26px 50px -12px rgba(43,33,24,.38)',
+                    },
+                    borderRadius: { '2xl': '0.85rem', '3xl': '1.1rem' },
+                },
+            },
+        };
+    </script>
     
     <!-- Babel standalone om React (JSX) direct in de browser te compileren -->
     <script src="https://unpkg.com/@babel/standalone@7.26.4/babel.min.js"></script>
@@ -40,7 +78,7 @@
     <!-- Koppel je eigen CSS bestand -->
     <link rel="stylesheet" href="style.css">
 </head>
-<body class="bg-stone-100 text-stone-800 overflow-hidden h-screen flex flex-col">
+<body class="bg-stone-100 text-stone-800 overflow-hidden h-[100dvh] flex flex-col">
     <div id="root" class="h-full w-full flex flex-col"></div>
 
     <!-- Laad je eigen JS bestand in via Babel -->

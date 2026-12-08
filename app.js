@@ -354,6 +354,17 @@ const SHELF_COLORS = [
 ];
 
 const CHANGELOG = [
+    { version: "12.0.0", date: "December 2026", changes: [
+        "Volledig nieuw design: linnen papier, boekletter Literata, houten menu en flessengroen.",
+        "Nieuw op gsm: tabbalk onderaan met een grote scanknop in het midden.",
+        "Nieuw: boekenkast-weergave, je boeken als ruggen op houten planken.",
+        "Nieuw: 'Nu aan het lezen' met snelknoppen om pagina's bij te tellen.",
+        "Nieuw: 'Wat lees ik hierna?' kiest een ongelezen boek en toont het volgende deel in je reeksen.",
+        "Nieuw: 19 badges om te verdienen, met een melding als je er een binnenhaalt.",
+        "Nieuw: back-up downloaden en terugzetten, boeken exporteren als CSV.",
+        "Nieuw: deel je jaaroverzicht als afbeelding.",
+        "Donker thema is nu warm bruin in plaats van grijs."
+    ] },
     { version: "11.0.0", date: "December 2026", changes: [
         "Nieuw: boeken inscannen via de ISBN-barcode met je camera (titel, auteur, pagina's én kaft worden automatisch ingevuld).",
         "Nieuw: foto van de kaft maken als er online geen kaft gevonden wordt.",
@@ -497,7 +508,7 @@ function BoekenApp() {
 
     useEffect(() => {
         if ('serviceWorker' in navigator) {
-            navigator.serviceWorker.getRegistrations().then(function(registrations) {
+            navigator.serviceWorker.getRegistrations().catch(() => []).then(function(registrations) {
                 for(let registration of registrations) {
                     if(registration.active && registration.active.scriptURL.includes('blob:')) {
                         registration.unregister();
@@ -584,6 +595,32 @@ function BoekenApp() {
     // Statistieken
     const [statsYear, setStatsYear] = useState(new Date().getFullYear());
     const [goalInput, setGoalInput] = useState('');
+
+    // Nieuw design & functies
+    const [isWhatNextOpen, setIsWhatNextOpen] = useState(false);
+    const [viewMode, setViewMode] = useState(() => { try { return localStorage.getItem('viewMode') || 'kaften'; } catch (e) { return 'kaften'; } });
+    const [isSharingYear, setIsSharingYear] = useState(false);
+    const restoreInputRef = useRef(null);
+
+    useEffect(() => { try { localStorage.setItem('viewMode', viewMode); } catch (e) {} }, [viewMode]);
+
+    // Melding wanneer je een nieuwe badge verdient
+    useEffect(() => {
+        if (!user || myBooks.length === 0) return;
+        const st = computeReaderStats(myBooks, myLogs);
+        const earned = BADGES.filter(b => (st[b.stat] || 0) >= b.target).map(b => b.id);
+        const key = `seenBadges_${user.uid}`;
+        let seen = null;
+        try { seen = JSON.parse(localStorage.getItem(key)); } catch (e) {}
+        if (!Array.isArray(seen)) { try { localStorage.setItem(key, JSON.stringify(earned)); } catch (e) {} return; }
+        const fresh = earned.filter(id => !seen.includes(id));
+        if (fresh.length) {
+            const badge = BADGES.find(b => b.id === fresh[0]);
+            showToast(`Nieuwe badge verdiend: ${badge.name}! 🏅`);
+            sendNotification('Nieuwe badge! 🏅', `${badge.name}: ${badge.desc}`);
+            try { localStorage.setItem(key, JSON.stringify(Array.from(new Set([...seen, ...earned])))); } catch (e) {}
+        }
+    }, [myBooks, myLogs, user]);
 
     const initialBookState = { 
         title: '', author: '', isbn: '', shelfId: '', cover: '', totalPages: '', pagesRead: 0, tags: '', 
@@ -1161,6 +1198,97 @@ function BoekenApp() {
         showToast(`Klaar! ${found} van de ${targets.length} kaften gevonden.`, found > 0 ? 'success' : 'info');
     };
 
+    // Snel pagina's bijtellen vanuit "Nu aan het lezen"
+    const handleQuickProgress = async (book, add) => {
+        const ownerUid = book._ownerUid || user.uid;
+        const total = parseInt(book.totalPages) || 0;
+        const current = parseInt(book.pagesRead) || 0;
+        const newPages = total > 0 ? Math.min(total, current + add) : current + add;
+        if (newPages === current) return;
+        const fields = progressFields(book, newPages);
+        await updateDoc(doc(db, 'artifacts', appId, 'users', ownerUid, 'books', book.id), fields);
+        const todayStr = getTodayString();
+        await setDoc(doc(db, 'artifacts', appId, 'users', ownerUid, 'readingLog', `${todayStr}_${book.id}`), { date: todayStr, bookId: book.id, title: book.title, cover: coverForLog(book.cover) }, { merge: true });
+        logActivity('read_pages', { title: book.title, pagesRead: newPages });
+        showToast(fields.finishedAt ? `"${book.title}" uitgelezen! 🎉` : `+${newPages - current} ${book.format === 'audio' ? 'min.' : "pagina's"} bij "${book.title}"`);
+    };
+
+    const openBook = (book, tab = 'overzicht') => {
+        setIsWhatNextOpen(false);
+        setSelectedBook(book);
+        setBookModalTab(tab);
+    };
+
+    // ---------- Back-up & export ----------
+    const stripInternal = (arr) => arr.map(({ _owner, _ownerUid, ...rest }) => rest);
+    const handleExportJson = () => {
+        const data = {
+            app: 'BoekenPlank', version: CHANGELOG[0].version, exportedAt: new Date().toISOString(),
+            user: { name: userData?.name, email: userData?.email },
+            books: stripInternal(myBooks), shelves: stripInternal(myShelves), libraries: stripInternal(myLibraries),
+            readingLog: stripInternal(myLogs), stats: myStats,
+        };
+        downloadBlob(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }), `boekenplank-backup-${getTodayString()}.json`);
+        showToast(`Back-up gedownload (${myBooks.length} boeken).`);
+    };
+
+    const handleExportCsv = () => {
+        const shelfName = (id) => id === 'wishlist' ? 'Wensenlijst' : (myShelves.find(s => s.id === id)?.name || '');
+        const rows = myBooks.map(b => ({
+            Title: b.title || '', Author: b.author || '', ISBN13: b.isbn || '', 'Number of Pages': b.totalPages || 0,
+            'Pages Read': b.pagesRead || 0, 'My Rating': b.rating || 0, 'My Review': b.review || '',
+            Bookshelves: b.tags || '', Shelf: shelfName(b.shelfId), Format: b.format || 'fysiek',
+            Series: b.seriesName || '', 'Series Number': b.seriesNumber || '',
+            'Date Added': b.addedAt ? b.addedAt.slice(0, 10) : '', 'Date Read': b.finishedAt ? b.finishedAt.slice(0, 10) : '',
+        }));
+        downloadBlob(new Blob(['\ufeff' + Papa.unparse(rows)], { type: 'text/csv;charset=utf-8' }), `boekenplank-boeken-${getTodayString()}.csv`);
+        showToast(`CSV met ${rows.length} boeken gedownload.`);
+    };
+
+    // Zet een back-up terug: alleen items die nu ontbreken worden opnieuw aangemaakt (niets wordt overschreven)
+    const handleRestoreBackup = (event) => {
+        const file = event.target.files && event.target.files[0];
+        event.target.value = null;
+        if (!file || !user) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+            let data;
+            try { data = JSON.parse(reader.result); } catch (e) { showToast('Dit is geen geldig back-upbestand.', 'error'); return; }
+            if (!data || data.app !== 'BoekenPlank' || !Array.isArray(data.books)) { showToast('Dit is geen BoekenPlank-back-up.', 'error'); return; }
+            const groups = [['shelves', myShelves], ['libraries', myLibraries], ['books', myBooks], ['readingLog', myLogs]];
+            const missing = groups.map(([col, existing]) => [col, (data[col] || []).filter(it => it && it.id && !existing.some(e => e.id === it.id))]);
+            const total = missing.reduce((n, [, items]) => n + items.length, 0);
+            if (total === 0) { showToast('Alles uit deze back-up staat al in je bibliotheek.', 'info'); return; }
+            requestConfirm(`${total} ontbrekende items terugzetten uit de back-up van ${(data.exportedAt || '').slice(0, 10)}? Bestaande boeken worden niet aangepast.`, async () => {
+                try {
+                    for (const [col, items] of missing) {
+                        for (const { id, ...rest } of items) {
+                            await setDoc(doc(db, 'artifacts', appId, 'users', user.uid, col, id), rest);
+                        }
+                    }
+                    showToast(`${total} items teruggezet.`);
+                } catch (e) { console.error(e); showToast('Terugzetten mislukt.', 'error'); }
+            });
+        };
+        reader.readAsText(file);
+    };
+
+    const handleShareYear = async (payload) => {
+        setIsSharingYear(true);
+        try {
+            const blob = await makeYearImage(payload);
+            const filename = `mijn-leesjaar-${payload.year}.png`;
+            const file = new File([blob], filename, { type: 'image/png' });
+            if (navigator.canShare && navigator.canShare({ files: [file] })) {
+                await navigator.share({ files: [file], title: `Mijn leesjaar ${payload.year}` }).catch(() => {});
+            } else {
+                downloadBlob(blob, filename);
+                showToast('Jaaroverzicht gedownload.');
+            }
+        } catch (e) { console.error(e); showToast('Jaaroverzicht maken mislukt.', 'error'); }
+        setIsSharingYear(false);
+    };
+
     const handleSaveReadingGoal = async (e) => {
         e.preventDefault();
         const goal = parseInt(goalInput);
@@ -1498,7 +1626,26 @@ function BoekenApp() {
 
     if (loading) return <div className="flex h-screen items-center justify-center bg-stone-100"><div className="animate-spin text-amber-600"><BookOpen size={48} /></div></div>;
     if (dbError) return <div className="flex-1 bg-stone-100 flex items-center justify-center p-4 min-h-screen"><div className="bg-white rounded-3xl p-8 max-w-md w-full text-center border-2 border-red-500"><h3>Database Fout</h3><button onClick={() => window.location.reload()} className="mt-4 bg-stone-900 text-white font-bold py-2 px-4 rounded-xl">Herladen</button></div></div>;
-    if (!user) return <div className="flex-1 bg-stone-100 flex items-center justify-center p-4 min-h-screen"><div className="bg-white rounded-3xl p-8 max-w-md w-full shadow-2xl text-center"><div className="bg-gradient-to-br from-amber-400 to-orange-500 w-20 h-20 rounded-2xl flex items-center justify-center mx-auto mb-6 shadow-lg"><Library className="text-white" size={40} /></div><h1 className="text-3xl font-black text-stone-800 mb-2">Boeken<span className="text-amber-500">Plank</span> Pro</h1><p className="text-stone-500 font-medium mb-10">Beheer je bibliotheek in de cloud.</p><button onClick={handleLogin} className="w-full bg-stone-900 hover:bg-stone-800 text-white font-bold py-4 px-6 rounded-xl shadow-xl">Inloggen met Google</button></div></div>;
+    if (!user) return (
+        <div className="flex-1 paper-grain flex items-center justify-center p-5 min-h-[100dvh]">
+            <div className="w-full max-w-sm">
+                <div className="bookcase mb-8" style={{ '--row': '150px', '--plank': '14px', padding: '12px 14px 0' }} aria-hidden="true">
+                    <div className="bookcase-row justify-center">
+                        {[['De avond is ongemak', 34, 118], ['Het diner', 28, 104], ['Max Havelaar', 40, 128], ['Kaas', 24, 96], ['De Aanslag', 32, 122], ['Het gouden ei', 30, 110], ['Pluk van de Petteflet', 38, 126]].map(([t, w, h], i) => (
+                            <div key={t} className="spine-slot"><div className="spine" style={{ width: w, height: h, backgroundColor: SPINE_COLORS[i * 3 % SPINE_COLORS.length], cursor: 'default' }}><span className="spine-band"></span><span className="spine-title" style={{ fontSize: 10 }}>{t}</span></div></div>
+                        ))}
+                    </div>
+                </div>
+                <h1 className="text-5xl font-bold text-stone-800 text-center">BoekenPlank</h1>
+                <p className="font-serif italic text-lg text-stone-600 text-center mt-3 mb-10">Je eigen boekenkast, altijd bij de hand.</p>
+                <button onClick={handleLogin} className="w-full bg-amber-500 hover:bg-amber-600 text-white font-bold py-4 px-6 rounded-xl shadow-lg flex items-center justify-center gap-3">
+                    <svg width="20" height="20" viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"/><path fill="#FF3D00" d="m6.3 14.7 6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z"/></svg>
+                    Inloggen met Google
+                </button>
+                <p className="text-xs text-stone-500 text-center mt-4">Je boeken worden veilig in de cloud bewaard en staan op al je toestellen.</p>
+            </div>
+        </div>
+    );
     if (!userData) return <div className="flex-1 bg-stone-100 flex items-center justify-center p-4 min-h-screen"><div className="bg-white rounded-3xl p-8 max-w-md w-full shadow-2xl"><h2 className="text-2xl font-black text-stone-800 mb-2">Welkom! 🎉</h2><form onSubmit={handleCreateProfile}><div className="mb-4"><label>Naam</label><input required value={profileForm.name} onChange={e=>setProfileForm({...profileForm, name: e.target.value})} className="w-full border-2 p-2 rounded-xl" /></div><div className="mb-4"><label>E-mail</label><input required type="email" value={profileForm.email} onChange={e=>setProfileForm({...profileForm, email: e.target.value})} className="w-full border-2 p-2 rounded-xl" /></div><button type="submit" className="w-full bg-amber-500 text-white font-bold py-3 rounded-xl">Start!</button></form></div></div>;
 
     const calculateDynamicStreak = () => {
@@ -1602,6 +1749,14 @@ function BoekenApp() {
         return 0;
     });
 
+    const currentlyReading = books
+        .filter(b => b.shelfId !== 'wishlist' && !isBookFinished(b) && (parseInt(b.pagesRead) || 0) > 0)
+        .sort((a, b) => {
+            const la = myLogs.filter(l => l.bookId === a.id).map(l => l.date).sort().pop() || '';
+            const lb = myLogs.filter(l => l.bookId === b.id).map(l => l.date).sort().pop() || '';
+            return lb.localeCompare(la);
+        });
+
     const calYear = currentMonthDate.getFullYear();
     const calMonth = currentMonthDate.getMonth();
     const daysInMonth = new Date(calYear, calMonth + 1, 0).getDate();
@@ -1689,35 +1844,12 @@ function BoekenApp() {
     ];
 
     return (
-        <div className="flex flex-col bg-stone-100 h-screen overflow-hidden relative">
-            <style>{`
-                .dark { color-scheme: dark; }
-                .dark body { background-color: #1c1917; color: #f5f5f4; }
-                .dark .bg-stone-100 { background-color: #1c1917 !important; }
-                .dark .bg-white { background-color: #292524 !important; border-color: #44403c !important; color: #f5f5f4; }
-                .dark .bg-stone-50 { background-color: #1c1917 !important; border-color: #44403c !important; color: #f5f5f4; }
-                .dark .text-stone-800 { color: #f5f5f4 !important; }
-                .dark .text-stone-700 { color: #e7e5e4 !important; }
-                .dark .text-stone-600 { color: #d6d3d1 !important; }
-                .dark .text-stone-500 { color: #a8a29e !important; }
-                .dark .border-stone-200 { border-color: #44403c !important; }
-                .dark .border-stone-100 { border-color: #292524 !important; }
-                .dark input, .dark textarea, .dark select { background-color: #1c1917 !important; color: #f5f5f4 !important; border-color: #44403c !important; }
-                .dark .bg-amber-50 { background-color: #422006 !important; border-color: #78350f !important; }
-                .dark .bg-blue-50 { background-color: #1e3a8a !important; border-color: #1e40af !important; }
-                .dark .bg-purple-50 { background-color: #3b0764 !important; border-color: #581c87 !important; }
-                .dark .bg-red-50 { background-color: #450a0a !important; border-color: #7f1d1d !important; }
-                .dark .bg-green-50 { background-color: #052e16 !important; border-color: #14532d !important; }
-                .dark .text-amber-900, .dark .text-amber-800 { color: #fcd34d !important; }
-                .dark .text-blue-900, .dark .text-blue-800 { color: #93c5fd !important; }
-                .dark .text-purple-900, .dark .text-purple-800 { color: #d8b4fe !important; }
-            `}</style>
+        <div className="flex flex-col bg-stone-100 h-[100dvh] overflow-hidden relative">
             
             <div className="w-full flex flex-col z-30 flex-shrink-0">
-                <div className="md:hidden bg-stone-900 text-white p-4 flex items-center justify-between shadow-md">
-                    <button onClick={() => setIsMobileMenuOpen(true)} className="p-1 hover:bg-stone-800 rounded-lg transition"><Menu size={28} /></button>
-                    <div className="flex items-center font-bold text-xl"><Library size={24} className="text-amber-500 mr-2" />Boeken<span className="text-amber-500">Plank</span></div>
-                    <div className="w-8"></div>
+                <div className="md:hidden wood-panel text-orange-100 px-4 py-3 flex items-center justify-between shadow-md" style={{ paddingTop: 'max(env(safe-area-inset-top), 12px)' }}>
+                    <div className="flex items-center gap-2.5"><BrandMark size={26} /><span className="font-serif font-bold text-xl tracking-tight">BoekenPlank</span></div>
+                    <button onClick={() => setIsWhatNextOpen(true)} className="flex items-center gap-1.5 text-xs font-bold text-orange-200 bg-white/5 border border-orange-300/25 px-3 py-1.5 rounded-full" aria-label="Wat lees ik hierna?"><Sparkles size={14}/> Wat nu?</button>
                 </div>
             </div>
 
@@ -1726,15 +1858,15 @@ function BoekenApp() {
                     <div className="fixed inset-0 bg-black/60 z-40 md:hidden backdrop-blur-sm transition-opacity" onClick={() => setIsMobileMenuOpen(false)}></div>
                 )}
 
-                <nav className={`fixed inset-y-0 left-0 z-40 bg-stone-900 text-stone-100 flex flex-col shadow-2xl transform transition-all duration-300 md:relative md:translate-x-0 ${isMobileMenuOpen ? 'translate-x-0 w-72' : '-translate-x-full w-72'} ${isDesktopCollapsed ? 'md:w-20' : 'md:w-72'}`}>
-                    <div className="p-6 pb-2 border-b border-stone-800">
+                <nav className={`fixed inset-y-0 left-0 z-40 wood-panel text-stone-100 flex flex-col shadow-2xl transform transition-all duration-300 md:relative md:translate-x-0 ${isMobileMenuOpen ? 'translate-x-0 w-72' : '-translate-x-full w-72'} ${isDesktopCollapsed ? 'md:w-20' : 'md:w-72'}`}>
+                    <div className="p-6 pb-2 border-b border-white/10">
                         <div className="flex justify-between items-center mb-6">
                             {!isDesktopCollapsed && (
-                                <div className="flex items-center gap-3"><div className="bg-gradient-to-br from-amber-400 to-orange-500 p-2 rounded-xl flex-shrink-0"><Library className="text-white" size={28} /></div><h1 className="text-2xl font-bold">Boeken<span className="text-amber-500">Plank</span></h1></div>
+                                <div className="flex items-center gap-3"><BrandMark size={34} /><h1 className="text-2xl font-bold text-orange-100">BoekenPlank</h1></div>
                             )}
                             {isDesktopCollapsed && (
                                 <div className="w-full flex flex-col items-center gap-4">
-                                    <div className="bg-gradient-to-br from-amber-400 to-orange-500 p-2 rounded-xl flex-shrink-0"><Library className="text-white" size={24} /></div>
+                                    <BrandMark size={30} />
                                     <button className="hidden md:block text-stone-400 hover:text-white bg-stone-800 rounded-full p-1.5 transition" onClick={() => setIsDesktopCollapsed(false)}>
                                         <ChevronRight size={16} />
                                     </button>
@@ -1748,7 +1880,7 @@ function BoekenApp() {
                             <button className="md:hidden text-stone-400 hover:text-white" onClick={() => setIsMobileMenuOpen(false)}><X size={24} /></button>
                         </div>
                         
-                        <div className={`flex flex-col gap-2 mb-4 bg-stone-800/50 rounded-2xl border ${impersonatedUser ? 'border-purple-500 shadow-[0_0_15px_rgba(168,85,247,0.2)]' : 'border-stone-700'} ${isDesktopCollapsed ? 'p-2 justify-center' : 'p-3'}`}>
+                        <div className={`flex flex-col gap-2 mb-4 bg-black/20 rounded-2xl border ${impersonatedUser ? 'border-purple-500 shadow-[0_0_15px_rgba(168,85,247,0.2)]' : 'border-white/10'} ${isDesktopCollapsed ? 'p-2 justify-center' : 'p-3'}`}>
                             <div className="flex items-center gap-3 cursor-pointer hover:bg-stone-800 p-1 -m-1 rounded-xl transition-colors" onClick={() => setIsProfileMenuOpen(!isProfileMenuOpen)}>
                                 <div className="relative rounded-full bg-gradient-to-tr from-stone-600 to-stone-500 flex items-center justify-center font-bold border-2 border-stone-700 flex-shrink-0 w-10 h-10 text-lg mx-auto md:mx-0 overflow-hidden">
                                     {user?.photoURL ? (
@@ -1810,42 +1942,46 @@ function BoekenApp() {
 
                     <div className="p-6 flex-1 overflow-y-auto hide-scrollbar flex flex-col">
                         <div className="flex flex-col gap-2 flex-1">
-                            {!isDesktopCollapsed ? <p className="text-xs font-bold text-stone-500 uppercase tracking-wider mb-1 ml-2">Bibliotheek</p> : <div className="h-4"></div>}
-                            <button onClick={() => switchTab('alle')} className={`flex items-center py-3 rounded-xl transition-all font-medium ${isDesktopCollapsed ? 'justify-center px-0 mx-2' : 'gap-3 px-4'} ${activeTab === 'alle' ? 'bg-amber-500/10 text-amber-500 border border-amber-500/20' : 'hover:bg-stone-800 text-stone-300 border border-transparent'}`} title={isDesktopCollapsed ? "Alle Boeken" : ""}>
+                            {!isDesktopCollapsed ? <p className="text-xs font-semibold text-orange-300/70 mb-1 ml-2">Bibliotheek</p> : <div className="h-4"></div>}
+                            <button onClick={() => switchTab('alle')} className={`flex items-center py-3 rounded-xl transition-all font-medium ${isDesktopCollapsed ? 'justify-center px-0 mx-2' : 'gap-3 px-4'} nav-item ${activeTab === 'alle' ? 'is-active' : ''}`} title={isDesktopCollapsed ? "Alle Boeken" : ""}>
                                 <BookOpen size={20} className="flex-shrink-0"/>
                                 {!isDesktopCollapsed && <span className="whitespace-nowrap">Alle Boeken</span>}
                             </button>
-                            <button onClick={() => switchTab('schappen')} className={`flex items-center py-3 rounded-xl transition-all font-medium ${isDesktopCollapsed ? 'justify-center px-0 mx-2' : 'gap-3 px-4'} ${activeTab === 'schappen' ? 'bg-amber-500/10 text-amber-500 border border-amber-500/20' : 'hover:bg-stone-800 text-stone-300 border border-transparent'}`} title={isDesktopCollapsed ? "Schappen" : ""}>
+                            <button onClick={() => switchTab('schappen')} className={`flex items-center py-3 rounded-xl transition-all font-medium ${isDesktopCollapsed ? 'justify-center px-0 mx-2' : 'gap-3 px-4'} nav-item ${activeTab === 'schappen' ? 'is-active' : ''}`} title={isDesktopCollapsed ? "Schappen" : ""}>
                                 <Library size={20} className="flex-shrink-0"/>
                                 {!isDesktopCollapsed && <span className="whitespace-nowrap">Schappen</span>}
                             </button>
                             
-                            {!isDesktopCollapsed ? <p className="text-xs font-bold text-stone-500 uppercase tracking-wider mb-1 ml-2 mt-4">Mijn Lijsten</p> : <div className="h-4"></div>}
-                            <button onClick={() => switchTab('wensenlijst')} className={`flex items-center py-3 rounded-xl transition-all font-medium ${isDesktopCollapsed ? 'justify-center px-0 mx-2' : 'gap-3 px-4'} ${activeTab === 'wensenlijst' ? 'bg-amber-500/10 text-amber-500 border border-amber-500/20' : 'hover:bg-stone-800 text-stone-300 border border-transparent'}`} title={isDesktopCollapsed ? "Wensenlijst" : ""}>
+                            {!isDesktopCollapsed ? <p className="text-xs font-semibold text-orange-300/70 mb-1 ml-2 mt-4">Mijn Lijsten</p> : <div className="h-4"></div>}
+                            <button onClick={() => switchTab('wensenlijst')} className={`flex items-center py-3 rounded-xl transition-all font-medium ${isDesktopCollapsed ? 'justify-center px-0 mx-2' : 'gap-3 px-4'} nav-item ${activeTab === 'wensenlijst' ? 'is-active' : ''}`} title={isDesktopCollapsed ? "Wensenlijst" : ""}>
                                 <BookmarkPlus size={20} className="flex-shrink-0"/>
                                 {!isDesktopCollapsed && <span className="whitespace-nowrap">Wensenlijst</span>}
                             </button>
-                            <button onClick={() => switchTab('gelezen')} className={`flex items-center py-3 rounded-xl transition-all font-medium ${isDesktopCollapsed ? 'justify-center px-0 mx-2' : 'gap-3 px-4'} ${activeTab === 'gelezen' ? 'bg-amber-500/10 text-amber-500 border border-amber-500/20' : 'hover:bg-stone-800 text-stone-300 border border-transparent'}`} title={isDesktopCollapsed ? "Gelezen" : ""}>
+                            <button onClick={() => switchTab('gelezen')} className={`flex items-center py-3 rounded-xl transition-all font-medium ${isDesktopCollapsed ? 'justify-center px-0 mx-2' : 'gap-3 px-4'} nav-item ${activeTab === 'gelezen' ? 'is-active' : ''}`} title={isDesktopCollapsed ? "Gelezen" : ""}>
                                 <CheckCircle2 size={20} className="flex-shrink-0"/>
                                 {!isDesktopCollapsed && <span className="whitespace-nowrap">Gelezen</span>}
                             </button>
-                            <button onClick={() => switchTab('kalender')} className={`flex items-center py-3 rounded-xl transition-all font-medium ${isDesktopCollapsed ? 'justify-center px-0 mx-2' : 'gap-3 px-4'} ${activeTab === 'kalender' ? 'bg-amber-500/10 text-amber-500 border border-amber-500/20' : 'hover:bg-stone-800 text-stone-300 border border-transparent'}`} title={isDesktopCollapsed ? "Kalender" : ""}>
+                            <button onClick={() => switchTab('kalender')} className={`flex items-center py-3 rounded-xl transition-all font-medium ${isDesktopCollapsed ? 'justify-center px-0 mx-2' : 'gap-3 px-4'} nav-item ${activeTab === 'kalender' ? 'is-active' : ''}`} title={isDesktopCollapsed ? "Kalender" : ""}>
                                 <CalendarDays size={20} className="flex-shrink-0"/>
                                 {!isDesktopCollapsed && <span className="whitespace-nowrap">Kalender</span>}
                             </button>
-                            <button onClick={() => switchTab('statistieken')} className={`flex items-center py-3 rounded-xl transition-all font-medium ${isDesktopCollapsed ? 'justify-center px-0 mx-2' : 'gap-3 px-4'} ${activeTab === 'statistieken' ? 'bg-amber-500/10 text-amber-500 border border-amber-500/20' : 'hover:bg-stone-800 text-stone-300 border border-transparent'}`} title={isDesktopCollapsed ? "Statistieken" : ""}>
+                            <button onClick={() => switchTab('statistieken')} className={`flex items-center py-3 rounded-xl transition-all font-medium ${isDesktopCollapsed ? 'justify-center px-0 mx-2' : 'gap-3 px-4'} nav-item ${activeTab === 'statistieken' ? 'is-active' : ''}`} title={isDesktopCollapsed ? "Statistieken" : ""}>
                                 <BarChart3 size={20} className="flex-shrink-0"/>
                                 {!isDesktopCollapsed && <span className="whitespace-nowrap">Statistieken</span>}
                             </button>
+                            <button onClick={() => switchTab('uitdagingen')} className={`flex items-center py-3 rounded-xl transition-all font-medium ${isDesktopCollapsed ? 'justify-center px-0 mx-2' : 'gap-3 px-4'} nav-item ${activeTab === 'uitdagingen' ? 'is-active' : ''}`} title={isDesktopCollapsed ? "Badges" : ""}>
+                                <Trophy size={20} className="flex-shrink-0"/>
+                                {!isDesktopCollapsed && <span className="whitespace-nowrap">Badges</span>}
+                            </button>
 
-                            {!isDesktopCollapsed ? <p className="text-xs font-bold text-stone-500 uppercase tracking-wider mb-1 ml-2 mt-4">Community</p> : <div className="h-4"></div>}
-                            <button onClick={() => switchTab('ontdekken')} className={`flex items-center py-3 rounded-xl transition-all font-medium ${isDesktopCollapsed ? 'justify-center px-0 mx-2' : 'gap-3 px-4'} ${activeTab === 'ontdekken' ? 'bg-amber-500/10 text-amber-500 border border-amber-500/20' : 'hover:bg-stone-800 text-stone-300 border border-transparent'}`} title={isDesktopCollapsed ? "Ontdekken" : ""}>
+                            {!isDesktopCollapsed ? <p className="text-xs font-semibold text-orange-300/70 mb-1 ml-2 mt-4">Community</p> : <div className="h-4"></div>}
+                            <button onClick={() => switchTab('ontdekken')} className={`flex items-center py-3 rounded-xl transition-all font-medium ${isDesktopCollapsed ? 'justify-center px-0 mx-2' : 'gap-3 px-4'} nav-item ${activeTab === 'ontdekken' ? 'is-active' : ''}`} title={isDesktopCollapsed ? "Ontdekken" : ""}>
                                 <Users size={20} className="flex-shrink-0"/>
                                 {!isDesktopCollapsed && <span className="whitespace-nowrap">Ontdekken</span>}
                             </button>
                         </div>
-                        <div className="mt-6 pt-4 border-t border-stone-800 flex flex-col items-center justify-center gap-1 pb-2">
-                            {!isDesktopCollapsed && <p className="text-xs font-bold text-stone-600 tracking-wider">© Copyright by Jaider</p>}
+                        <div className="mt-6 pt-4 border-t border-white/10 flex flex-col items-center justify-center gap-1 pb-2">
+                            {!isDesktopCollapsed && <p className="text-xs font-bold text-orange-200/40">© Copyright by Jaider</p>}
                             <button onClick={() => switchTab('changelog')} className={`text-[10px] font-bold text-stone-500 hover:text-amber-500 transition-colors flex items-center gap-1 ${activeTab === 'changelog' ? 'text-amber-500' : ''}`}>
                                 v{CHANGELOG[0].version}
                             </button>
@@ -1853,7 +1989,7 @@ function BoekenApp() {
                     </div>
                 </nav>
 
-                <main className="flex-1 overflow-y-auto bg-stone-100 p-4 md:p-10 pb-24 relative z-0">
+                <main className="flex-1 overflow-y-auto paper-grain p-4 md:p-10 pb-32 md:pb-16 relative z-0">
                     <div className="max-w-7xl mx-auto">
                         
                         {/* WAARSCHUWINGEN BANNER */}
@@ -1872,12 +2008,12 @@ function BoekenApp() {
                             <div className="mb-8">
                                 <div className="bg-white rounded-3xl p-4 sm:p-5 mb-8 shadow-sm border border-stone-200/60 flex flex-col lg:flex-row items-center justify-start gap-4 lg:gap-6 overflow-hidden">
                                     <div className="flex items-start gap-4 shrink-0 w-full lg:w-auto min-w-0">
-                                        <div className="bg-gradient-to-br from-amber-100 to-orange-100 p-3 rounded-2xl mt-1 shrink-0">
+                                        <div className="bg-orange-100 border border-orange-200 p-3 rounded-2xl mt-1 shrink-0">
                                             <Flame className={`${hasReadToday ? 'text-orange-500 animate-pulse' : 'text-stone-400'}`} size={28} />
                                         </div>
                                         <div className="flex flex-col flex-1 lg:flex-none">
-                                            <p className="text-xs text-stone-500 font-bold uppercase tracking-wider">Lees Streak</p>
-                                            <p className="text-4xl md:text-8xl font-black text-stone-800 leading-none tracking-tighter mt-1">
+                                            <p className="text-sm text-stone-500 font-semibold">Dagen op rij gelezen</p>
+                                            <p className="font-serif text-5xl md:text-8xl font-bold text-stone-800 leading-none tracking-tight mt-1">
                                                 {currentStreak} 
                                                 <span className="text-base md:text-3xl text-stone-400 font-medium tracking-normal ml-1">dagen</span>
                                             </p>
@@ -1907,12 +2043,12 @@ function BoekenApp() {
                                     </div>
                                 </div>
 
-                                <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-6">
-                                    <h2 className="text-3xl sm:text-4xl font-black text-stone-800 tracking-tight">
+                                <div className="flex flex-col gap-4 mb-6">
+                                    <h2 className="text-3xl sm:text-5xl font-bold text-stone-800">
                                         {activeTab === 'schappen' ? 'Mijn Schappen' : activeTab === 'wensenlijst' ? 'Mijn Wensenlijst' : activeTab === 'gelezen' ? 'Gelezen Boeken' : 'Alle Boeken'}
                                     </h2>
-                                    <div className="flex w-full sm:w-auto flex-wrap items-center gap-3">
-                                        <div className="relative flex-1 min-w-[200px]">
+                                    <div className="flex w-full flex-wrap items-center gap-2 sm:gap-3">
+                                        <div className="relative flex-1 basis-full sm:basis-auto min-w-[200px]">
                                             <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-stone-400" size={16} />
                                             <input type="text" placeholder="Zoek boek of auteur..." value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} className="w-full pl-9 pr-4 py-2 rounded-xl border border-stone-200 focus:border-amber-500 outline-none text-sm bg-white" />
                                         </div>
@@ -1935,8 +2071,13 @@ function BoekenApp() {
                                                 <Move size={16} /> {isDragMode ? 'Slepen Klaar' : 'Slepen aanzetten'}
                                             </button>
                                         )}
-                                        <button onClick={() => openAddBookModal(true)} className="flex justify-center items-center gap-2 bg-amber-500 hover:bg-amber-600 text-white px-4 py-2 rounded-xl font-bold transition-all shadow-lg text-sm"><ScanBarcode size={16} /> Scan</button>
-                                        <button onClick={() => openAddBookModal(false)} className="flex justify-center items-center gap-2 bg-stone-900 hover:bg-stone-800 text-white px-4 py-2 rounded-xl font-bold transition-all shadow-lg text-sm"><Plus size={16} /> Boek</button>
+                                        <div className="flex bg-white border border-stone-200 rounded-xl p-0.5 shadow-sm" role="group" aria-label="Weergave">
+                                            <button onClick={() => setViewMode('kaften')} aria-pressed={viewMode === 'kaften'} className={`px-3 py-1.5 rounded-lg text-sm font-bold flex items-center gap-1.5 ${viewMode === 'kaften' ? 'bg-amber-500 text-white' : 'text-stone-500 hover:text-stone-800'}`} aria-label="Kaften"><BookOpen size={15}/> <span className="hidden sm:inline">Kaften</span></button>
+                                            <button onClick={() => setViewMode('kast')} aria-pressed={viewMode === 'kast'} className={`px-3 py-1.5 rounded-lg text-sm font-bold flex items-center gap-1.5 ${viewMode === 'kast' ? 'bg-amber-500 text-white' : 'text-stone-500 hover:text-stone-800'}`} aria-label="Kast"><Library size={15}/> <span className="hidden sm:inline">Kast</span></button>
+                                        </div>
+                                        <button onClick={() => setIsWhatNextOpen(true)} className="hidden md:flex justify-center items-center gap-2 bg-white border border-stone-200 hover:border-stone-400 text-stone-700 px-4 py-2 rounded-xl font-bold transition-all shadow-sm text-sm"><Sparkles size={16} /> Wat nu?</button>
+                                        <button onClick={() => openAddBookModal(true)} className="hidden md:flex justify-center items-center gap-2 bg-amber-500 hover:bg-amber-600 text-white px-4 py-2 rounded-xl font-bold transition-all shadow-md text-sm"><ScanBarcode size={16} /> Scan</button>
+                                        <button onClick={() => openAddBookModal(false)} className="flex justify-center items-center gap-2 bg-stone-800 hover:bg-stone-900 text-white px-3 sm:px-4 py-2 rounded-xl font-bold transition-all shadow-md text-sm ml-auto sm:ml-0" aria-label="Boek toevoegen"><Plus size={16} /> <span className="hidden sm:inline">Boek</span></button>
                                     </div>
                                 </div>
                             </div>
@@ -1995,9 +2136,13 @@ function BoekenApp() {
                                                             <p className="text-stone-400 font-bold">{isDragMode ? 'Laat boek hier los!' : 'Geen boeken in dit schap.'}</p>
                                                         </div>
                                                     ) : (
-                                                        <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8 gap-3">
-                                                            <BookList books={shelfBooks} onSelect={(b) => { setSelectedBook(b); setBookModalTab('overzicht'); }} isDragMode={isDragMode} onDragStart={onDragStartBook} allLibraries={allLibraries} />
-                                                        </div>
+                                                        (viewMode === 'kast' && !isDragMode) ? (
+                                                            <BookcaseView books={shelfBooks} onSelect={(b) => openBook(b)} />
+                                                        ) : (
+                                                            <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8 gap-x-3 gap-y-5">
+                                                                <BookList books={shelfBooks} onSelect={(b) => openBook(b)} isDragMode={isDragMode} onDragStart={onDragStartBook} allLibraries={allLibraries} />
+                                                            </div>
+                                                        )
                                                     )
                                                 )}
                                             </div>
@@ -2007,19 +2152,59 @@ function BoekenApp() {
                             </div>
                         )}
 
+                        {/* NU AAN HET LEZEN */}
+                        {activeTab === 'alle' && !searchQuery && currentlyReading.length > 0 && (
+                            <section className="mb-8" aria-label="Nu aan het lezen">
+                                <div className="flex items-baseline justify-between mb-3">
+                                    <h3 className="text-2xl font-bold text-stone-800">Nu aan het lezen</h3>
+                                    <button onClick={() => setIsWhatNextOpen(true)} className="text-sm font-bold text-amber-600 hover:text-amber-800 flex items-center gap-1"><Sparkles size={14}/> Wat lees ik hierna?</button>
+                                </div>
+                                <div className="flex gap-4 overflow-x-auto hide-scrollbar pb-2 -mx-4 px-4 md:mx-0 md:px-0 snap-x">
+                                    {currentlyReading.map(book => {
+                                        const pct = book.totalPages > 0 ? Math.min(100, Math.round((book.pagesRead / book.totalPages) * 100)) : 0;
+                                        const unit = book.format === 'audio' ? 'min.' : 'p.';
+                                        const step = book.format === 'audio' ? 15 : 10;
+                                        return (
+                                            <div key={book.id} className="snap-start flex-shrink-0 w-[85%] sm:w-[340px] bg-white border border-stone-200 rounded-2xl p-3 flex gap-3 shadow-sm">
+                                                <button onClick={() => openBook(book)} className="w-20 aspect-[2/3] relative overflow-hidden book-cover bg-stone-200 flex-shrink-0 flex items-center justify-center" aria-label={`Open ${book.title}`}>
+                                                    {book.cover ? <img src={book.cover} alt="" className="absolute inset-0 w-full h-full object-cover" /> : <Book className="text-stone-400" size={22}/>}
+                                                </button>
+                                                <div className="flex-1 min-w-0 flex flex-col">
+                                                    <button onClick={() => openBook(book)} className="text-left">
+                                                        <p className="font-serif font-bold text-stone-800 leading-tight line-clamp-2">{book.title}</p>
+                                                        <p className="text-xs text-stone-500 truncate mt-0.5">{book.author}</p>
+                                                    </button>
+                                                    <div className="mt-auto">
+                                                        <div className="flex justify-between text-[11px] font-semibold text-stone-500 mb-1"><span>{book.pagesRead} / {book.totalPages || '?'} {unit}</span><span>{pct}%</span></div>
+                                                        <div className="w-full bg-stone-200 rounded-full h-1.5 mb-2"><div className="h-full rounded-full bg-amber-500" style={{ width: `${pct}%` }}></div></div>
+                                                        <div className="flex gap-1.5">
+                                                            <button onClick={() => handleQuickProgress(book, step)} className="flex-1 bg-stone-100 hover:bg-stone-200 border border-stone-200 text-stone-700 rounded-lg py-1.5 text-xs font-bold">+{step} {unit}</button>
+                                                            <button onClick={() => handleQuickProgress(book, step * 3)} className="flex-1 bg-stone-100 hover:bg-stone-200 border border-stone-200 text-stone-700 rounded-lg py-1.5 text-xs font-bold">+{step * 3}</button>
+                                                            <button onClick={() => openBook(book, 'leessessie')} className="bg-amber-500 hover:bg-amber-600 text-white rounded-lg px-2.5 py-1.5" title="Leessessie starten" aria-label="Leessessie starten"><Clock size={14}/></button>
+                                                        </div>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            </section>
+                        )}
+
                         {(activeTab === 'alle' || activeTab === 'wensenlijst' || activeTab === 'gelezen') && (
-                            <div className="bg-white rounded-3xl p-5 shadow-md border border-stone-200/60">
-                                {processedBooks.length === 0 ? (
-                                    <div className="text-center py-10">
-                                        <BookOpen className="text-stone-300 mx-auto mb-4" size={48}/>
-                                        <p className="text-stone-500 font-bold text-lg">Geen boeken gevonden in deze lijst.</p>
-                                    </div>
-                                ) : (
-                                    <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8 gap-3">
-                                        <BookList books={processedBooks} onSelect={(b) => { setSelectedBook(b); setBookModalTab('overzicht'); }} allLibraries={allLibraries} />
-                                    </div>
-                                )}
-                            </div>
+                            processedBooks.length === 0 ? (
+                                <div className="text-center py-14 px-6 bg-white rounded-3xl border border-stone-200">
+                                    <BrandMark size={56} />
+                                    <p className="font-serif text-xl font-bold text-stone-700 mt-4">{searchQuery ? 'Niets gevonden voor deze zoekopdracht.' : activeTab === 'wensenlijst' ? 'Je wensenlijst is nog leeg.' : activeTab === 'gelezen' ? 'Nog geen uitgelezen boeken.' : 'Je kast is nog leeg.'}</p>
+                                    {!searchQuery && activeTab !== 'gelezen' && <button onClick={() => openAddBookModal(true)} className="mt-5 bg-amber-500 hover:bg-amber-600 text-white px-5 py-2.5 rounded-xl font-bold inline-flex items-center gap-2"><ScanBarcode size={18}/> Scan je eerste boek</button>}
+                                </div>
+                            ) : viewMode === 'kast' ? (
+                                <BookcaseView books={processedBooks} onSelect={(b) => openBook(b)} />
+                            ) : (
+                                <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8 gap-x-3 gap-y-5">
+                                    <BookList books={processedBooks} onSelect={(b) => openBook(b)} allLibraries={allLibraries} />
+                                </div>
+                            )
                         )}
 
                         {activeTab === 'kalender' && (
@@ -2116,7 +2301,7 @@ function BoekenApp() {
                                                                     const badgeText = library ? library.name : (book.borrowedPerson ? `Van ${book.borrowedPerson}` : 'Geleend');
                                                                     return (
                                                                         <div key={book.id} className="group relative flex flex-col cursor-pointer transition-all hover:-translate-y-2" onClick={() => setCopyBookData({ isOpen: true, book: book, targetShelfId: '' })}>
-                                                                            <div className="aspect-[2/3] bg-stone-200 rounded-2xl overflow-hidden shadow-md mb-2 relative border border-stone-200">
+                                                                            <div className="aspect-[2/3] bg-stone-200 book-cover overflow-hidden mb-2 relative">
                                                                                 {book.cover ? <img src={book.cover} className="w-full h-full object-cover"/> : <div className="w-full h-full flex items-center justify-center bg-gradient-to-br"><Book className="text-stone-300"/></div>}
                                                                                 
                                                                                 {book.isBorrowed && (
@@ -2219,6 +2404,17 @@ function BoekenApp() {
                                         {isImporting ? <Loader2 className="animate-spin" size={18}/> : <FileUp size={18}/>} 
                                         {isImporting ? `Importeren... (${importStats.current}/${importStats.total})` : 'Kies .CSV Bestand'}
                                     </button>
+                                </div>
+
+                                <div className="bg-white rounded-3xl p-5 shadow-sm border border-stone-200/60 mb-6">
+                                    <h3 className="text-lg font-black flex items-center gap-2 text-stone-800"><Save size={18} className="text-amber-500"/> Back-up & export</h3>
+                                    <p className="text-sm text-stone-500 mt-1 mb-4">Download je volledige bibliotheek of zet een eerdere back-up terug. Terugzetten voegt alleen ontbrekende boeken toe; niets wordt overschreven.</p>
+                                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                        <button onClick={handleExportJson} className="bg-stone-800 hover:bg-stone-900 text-white px-4 py-3 rounded-xl font-bold text-sm flex items-center justify-center gap-2"><FileUp size={16}/> Back-up downloaden</button>
+                                        <button onClick={handleExportCsv} className="bg-white border border-stone-200 hover:border-stone-400 text-stone-700 px-4 py-3 rounded-xl font-bold text-sm flex items-center justify-center gap-2"><FileText size={16}/> Boeken als CSV</button>
+                                        <input ref={restoreInputRef} type="file" accept="application/json,.json" className="hidden" onChange={handleRestoreBackup} />
+                                        <button onClick={() => restoreInputRef.current.click()} className="bg-white border border-stone-200 hover:border-stone-400 text-stone-700 px-4 py-3 rounded-xl font-bold text-sm flex items-center justify-center gap-2"><Upload size={16}/> Back-up terugzetten</button>
+                                    </div>
                                 </div>
 
                                 <div className="bg-white rounded-3xl p-5 shadow-sm border border-stone-200/60 mb-6 flex flex-col sm:flex-row justify-between items-center gap-4">
@@ -2423,7 +2619,7 @@ function BoekenApp() {
                             const StatCard = ({ icon, label, value, sub }) => (
                                 <div className="bg-white rounded-3xl p-5 shadow-sm border border-stone-200/60">
                                     <div className="flex items-center gap-2 text-stone-500 text-xs font-bold uppercase tracking-wider mb-2">{icon} {label}</div>
-                                    <p className="text-3xl sm:text-4xl font-black text-stone-800 leading-none">{value}</p>
+                                    <p className="font-serif text-3xl sm:text-4xl font-bold text-stone-800 leading-none">{value}</p>
                                     {sub && <p className="text-xs text-stone-500 font-medium mt-2">{sub}</p>}
                                 </div>
                             );
@@ -2432,20 +2628,28 @@ function BoekenApp() {
                                 <div className="max-w-5xl mx-auto space-y-6">
                                     <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
                                         <h2 className="text-3xl font-black flex items-center gap-3 text-stone-800"><BarChart3 className="text-amber-500" size={32}/> Statistieken</h2>
-                                        <select value={statsYear} onChange={e => setStatsYear(parseInt(e.target.value))} className="bg-white border-2 border-stone-200 rounded-xl px-4 py-2 font-bold text-stone-700 outline-none focus:border-amber-400">
-                                            {years.map(y => <option key={y} value={y}>{y}</option>)}
-                                        </select>
+                                        <div className="flex gap-2 w-full sm:w-auto">
+                                            <select value={statsYear} onChange={e => setStatsYear(parseInt(e.target.value))} className="bg-white border-2 border-stone-200 rounded-xl px-4 py-2 font-bold text-stone-700 outline-none focus:border-amber-400">
+                                                {years.map(y => <option key={y} value={y}>{y}</option>)}
+                                            </select>
+                                            <button disabled={isSharingYear || finishedYear.length === 0} onClick={() => {
+                                                const yearAuthors = countBy(finishedYear, b => [b.author && !/^onbekend/i.test(b.author) ? b.author : null]);
+                                                handleShareYear({ year: statsYear, name: userData.name, finished: [...finishedYear].sort((a, b) => a._fd - b._fd), pages: pagesYear, days: readingDaysYear, longest, topAuthor: yearAuthors[0] && yearAuthors[0][1] > 1 ? yearAuthors[0][0] : '', avgRating });
+                                            }} className="flex-1 sm:flex-none bg-stone-800 hover:bg-stone-900 text-white px-4 py-2 rounded-xl font-bold text-sm flex items-center justify-center gap-2 disabled:opacity-50">
+                                                {isSharingYear ? <Loader2 size={16} className="animate-spin"/> : <Share2 size={16}/>} Deel jaaroverzicht
+                                            </button>
+                                        </div>
                                     </div>
 
                                     {/* LEESDOEL */}
-                                    <div className="bg-gradient-to-br from-amber-400 to-orange-500 rounded-3xl p-5 sm:p-6 shadow-lg text-white">
+                                    <div className="bg-amber-600 rounded-3xl p-5 sm:p-6 shadow-lg text-white relative overflow-hidden">
                                         <div className="flex flex-col sm:flex-row justify-between gap-4">
                                             <div className="flex-1">
                                                 <p className="text-xs font-bold uppercase tracking-wider text-white/80 flex items-center gap-1"><Target size={14}/> Leesdoel {statsYear}</p>
-                                                <p className="text-4xl sm:text-5xl font-black mt-1">{finishedYear.length}{goal > 0 && <span className="text-2xl text-white/80"> / {goal} boeken</span>}</p>
+                                                <p className="font-serif text-4xl sm:text-5xl font-bold mt-1">{finishedYear.length}{goal > 0 && <span className="text-2xl text-white/80"> / {goal} boeken</span>}</p>
                                                 {goal > 0 ? (
                                                     <>
-                                                        <div className="w-full bg-white/30 rounded-full h-3 mt-4 overflow-hidden"><div className="h-full bg-white rounded-full transition-all" style={{ width: `${goalPct}%` }}></div></div>
+                                                        <div className="w-full bg-black/25 rounded-full h-3 mt-4 overflow-hidden"><div className="h-full bg-orange-300 rounded-full transition-all" style={{ width: `${goalPct}%` }}></div></div>
                                                         <p className="text-sm font-bold mt-2 text-white/90">
                                                             {finishedYear.length >= goal ? 'Doel gehaald! 🎉' : isCurrentYear ? (finishedYear.length >= expectedByNow ? `Je ligt op schema (${goalPct}%).` : `Je loopt ${expectedByNow - finishedYear.length} boek(en) achter op schema.`) : `${goalPct}% van je doel.`}
                                                         </p>
@@ -2515,6 +2719,60 @@ function BoekenApp() {
                                             </div>
                                         </div>
                                     )}
+                                </div>
+                            );
+                        })()}
+
+                        {activeTab === 'uitdagingen' && (() => {
+                            const st = computeReaderStats(myBooks, myLogs);
+                            const list = BADGES.map(b => { const value = st[b.stat] || 0; return { ...b, value, earned: value >= b.target, ratio: Math.min(1, value / b.target) }; });
+                            const earned = list.filter(b => b.earned);
+                            const nextUp = list.filter(b => !b.earned).sort((a, b) => b.ratio - a.ratio).slice(0, 3);
+                            return (
+                                <div className="max-w-5xl mx-auto space-y-8">
+                                    <div>
+                                        <h2 className="text-3xl sm:text-5xl font-bold text-stone-800">Badges</h2>
+                                        <p className="text-stone-600 mt-2">Je hebt er {earned.length} van de {list.length} verdiend.</p>
+                                    </div>
+
+                                    {nextUp.length > 0 && (
+                                        <section>
+                                            <h3 className="text-xl font-bold text-stone-800 mb-3">Bijna binnen</h3>
+                                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                                                {nextUp.map(b => {
+                                                    const Icon = b.icon;
+                                                    return (
+                                                        <div key={b.id} className="bg-white border border-stone-200 rounded-2xl p-4 flex gap-3 items-center">
+                                                            <div className="medal-locked w-12 h-12 rounded-full flex items-center justify-center flex-shrink-0"><Icon size={20}/></div>
+                                                            <div className="flex-1 min-w-0">
+                                                                <p className="font-serif font-bold text-stone-800 leading-tight">{b.name}</p>
+                                                                <p className="text-xs text-stone-500 mb-1.5">{b.desc}</p>
+                                                                <div className="w-full bg-stone-200 rounded-full h-1.5"><div className="h-full bg-orange-500 rounded-full" style={{ width: `${Math.round(b.ratio * 100)}%` }}></div></div>
+                                                                <p className="text-[11px] font-bold text-stone-500 mt-1">{Math.min(b.value, b.target).toLocaleString('nl-BE')} / {b.target.toLocaleString('nl-BE')}</p>
+                                                            </div>
+                                                        </div>
+                                                    );
+                                                })}
+                                            </div>
+                                        </section>
+                                    )}
+
+                                    <section>
+                                        <h3 className="text-xl font-bold text-stone-800 mb-3">Alle badges</h3>
+                                        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+                                            {list.map(b => {
+                                                const Icon = b.icon;
+                                                return (
+                                                    <div key={b.id} className={`rounded-2xl p-4 text-center border ${b.earned ? 'bg-white border-orange-300' : 'bg-stone-50 border-stone-200'}`}>
+                                                        <div className={`${b.earned ? 'medal' : 'medal-locked'} w-16 h-16 rounded-full flex items-center justify-center mx-auto mb-3`}><Icon size={26}/></div>
+                                                        <p className={`font-serif font-bold leading-tight ${b.earned ? 'text-stone-800' : 'text-stone-500'}`}>{b.name}</p>
+                                                        <p className="text-xs text-stone-500 mt-1">{b.desc}</p>
+                                                        {!b.earned && <p className="text-[11px] font-bold text-stone-400 mt-2">{Math.min(b.value, b.target).toLocaleString('nl-BE')} / {b.target.toLocaleString('nl-BE')}</p>}
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+                                    </section>
                                 </div>
                             );
                         })()}
@@ -2616,6 +2874,23 @@ function BoekenApp() {
                     </div>
                 </main>
             </div>
+
+            {/* Wat lees ik hierna? */}
+            {isWhatNextOpen && <WhatNextModal books={myBooks.concat(impBooks)} shelves={shelves} onClose={() => setIsWhatNextOpen(false)} onOpenBook={openBook} />}
+
+            {/* Mobiele tabbalk onderaan */}
+            <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 wood-panel bottom-bar border-t border-black/30 shadow-[0_-6px_18px_-8px_rgba(43,33,24,.5)]" aria-label="Hoofdmenu">
+                <div className="grid grid-cols-5 items-end px-2 pt-1.5">
+                    {[['alle', 'Boeken', BookOpen], ['schappen', 'Kast', Library]].map(([tab, label, Icon]) => (
+                        <button key={tab} onClick={() => switchTab(tab)} className={`flex flex-col items-center gap-0.5 py-1.5 text-[11px] font-semibold ${activeTab === tab ? 'text-orange-300' : 'text-orange-100/60'}`} aria-current={activeTab === tab ? 'page' : undefined}><Icon size={22}/>{label}</button>
+                    ))}
+                    <div className="flex justify-center">
+                        <button onClick={() => openAddBookModal(true)} className="scan-fab -mt-6 w-[60px] h-[60px] rounded-full flex items-center justify-center text-stone-900 border-4 border-stone-900" aria-label="Boek scannen"><ScanBarcode size={26}/></button>
+                    </div>
+                    <button onClick={() => switchTab('kalender')} className={`flex flex-col items-center gap-0.5 py-1.5 text-[11px] font-semibold ${activeTab === 'kalender' ? 'text-orange-300' : 'text-orange-100/60'}`} aria-current={activeTab === 'kalender' ? 'page' : undefined}><CalendarDays size={22}/>Kalender</button>
+                    <button onClick={() => setIsMobileMenuOpen(true)} className={`flex flex-col items-center gap-0.5 py-1.5 text-[11px] font-semibold ${['alle', 'schappen', 'kalender'].includes(activeTab) ? 'text-orange-100/60' : 'text-orange-300'}`}><Menu size={22}/>Meer</button>
+                </div>
+            </nav>
 
             {/* ISBN Scanner */}
             {isScannerOpen && <IsbnScanner onDetected={handleIsbnDetected} onClose={() => setIsScannerOpen(false)} />}
@@ -3484,9 +3759,9 @@ function BoekenApp() {
 
             {/* Toasts / Notificaties UI */}
             {toast.show && (
-                <div className="fixed bottom-8 left-1/2 transform -translate-x-1/2 z-[200] transition-all duration-300">
-                    <div className={`px-5 py-3 rounded-full shadow-2xl text-sm font-bold flex items-center gap-2 text-white border ${toast.type === 'success' ? 'bg-green-600 border-green-500' : 'bg-stone-800 border-stone-700'}`}>
-                        {toast.type === 'success' ? <CheckCircle2 size={18}/> : <Info size={18}/>}
+                <div className="fixed bottom-24 md:bottom-8 left-1/2 transform -translate-x-1/2 z-[200] w-max max-w-[92vw] animate-fade-in" role="status">
+                    <div className={`px-5 py-3 rounded-2xl shadow-2xl text-sm font-bold flex items-center gap-2 text-white ${toast.type === 'success' ? 'bg-amber-600' : toast.type === 'error' ? 'bg-red-600' : 'bg-stone-800'}`}>
+                        {toast.type === 'success' ? <CheckCircle2 size={18} className="flex-shrink-0"/> : toast.type === 'error' ? <AlertCircle size={18} className="flex-shrink-0"/> : <Info size={18} className="flex-shrink-0"/>}
                         {toast.message}
                     </div>
                 </div>
@@ -3494,6 +3769,302 @@ function BoekenApp() {
         </div>
     );
 }
+
+// =====================================================================
+//  NIEUW DESIGN: merkteken, boekenkast, badges, suggesties, jaaroverzicht
+// =====================================================================
+
+// Merkteken: drie boekruggen (groen, ossenbloed, messing) die tegen elkaar leunen
+function BrandMark({ size = 32 }) {
+    return (
+        <svg width={size} height={size} viewBox="0 0 32 32" aria-hidden="true" className="flex-shrink-0">
+            <rect x="4" y="7" width="6" height="21" rx="1" fill="#3A5A45" />
+            <rect x="4" y="10" width="6" height="1.4" fill="#DDB872" />
+            <rect x="11" y="4" width="6.5" height="24" rx="1" fill="#7A2E2A" />
+            <rect x="11" y="7" width="6.5" height="1.4" fill="#DDB872" />
+            <rect x="11" y="23" width="6.5" height="1.4" fill="#DDB872" />
+            <rect x="19.5" y="6.5" width="6" height="22" rx="1" fill="#B8893B" transform="rotate(12 22.5 28)" />
+            <rect x="2" y="28" width="28" height="2.5" rx="1" fill="#8A6240" />
+        </svg>
+    );
+}
+
+const SPINE_COLORS = ['#7A2E2A', '#2F4A3A', '#2C3E5C', '#8F6A2C', '#5B3A55', '#4A3322', '#3E5A5E', '#9A5530', '#5C6B3A', '#6E2F44', '#1F3B4D', '#7D5A2A', '#3B4A2A', '#5A2E2E'];
+const hashStr = (s) => { let h = 0; for (const c of String(s || '')) h = (h * 31 + c.charCodeAt(0)) | 0; return Math.abs(h); };
+const authorInitials = (author) => {
+    if (!author || /^onbekend/i.test(author)) return '';
+    const parts = author.split(',')[0].trim().split(/\s+/);
+    return (parts.length > 1 ? parts[0][0] + parts[parts.length - 1][0] : parts[0].slice(0, 2)).toUpperCase();
+};
+
+// Boeken als ruggen op houten planken
+function BookcaseView({ books, onSelect }) {
+    if (!books || books.length === 0) return null;
+    return (
+        <div className="bookcase">
+            <div className="bookcase-row">
+                {books.map(book => {
+                    const h = hashStr(book.id || book.title);
+                    const pages = parseInt(book.totalPages) || 260;
+                    const width = Math.max(28, Math.min(56, Math.round(20 + (book.format === 'audio' ? pages / 2 : pages) / 16)));
+                    const height = 148 + (h % 46);
+                    const color = SPINE_COLORS[h % SPINE_COLORS.length];
+                    const progress = book.totalPages > 0 ? Math.min(100, Math.round((book.pagesRead / book.totalPages) * 100)) : 0;
+                    const open = () => onSelect(book);
+                    return (
+                        <div key={book.id} className="spine-slot">
+                            <div
+                                role="button" tabIndex={0}
+                                onClick={open}
+                                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } }}
+                                className="spine"
+                                style={{ width, height, backgroundColor: color }}
+                                title={`${book.title}${book.author ? ' door ' + book.author : ''}`}
+                                aria-label={`${book.title}, ${progress}% gelezen`}
+                            >
+                                <span className="spine-band"></span>
+                                <span className="spine-title" style={{ fontSize: width < 30 ? 10 : 12 }}>{book.title}</span>
+                                <span className="spine-initials">{authorInitials(book.author)}</span>
+                                {book.shelfId === 'wishlist' && <Star size={10} className="absolute top-1 text-orange-300" fill="currentColor" strokeWidth={0} />}
+                                {progress > 0 && progress < 100 && <span className="spine-progress"><span style={{ width: `${progress}%` }}></span></span>}
+                            </div>
+                        </div>
+                    );
+                })}
+            </div>
+        </div>
+    );
+}
+
+// ---------- Lezersstatistieken (voor badges & jaaroverzicht) ----------
+const isFinishedBook = (b) => b.totalPages > 0 && parseInt(b.pagesRead) >= parseInt(b.totalPages);
+
+const computeReaderStats = (books, logs) => {
+    const own = books.filter(b => b.shelfId !== 'wishlist');
+    const finished = own.filter(isFinishedBook);
+    const lastLog = logs.reduce((acc, l) => { if (!acc[l.bookId] || l.date > acc[l.bookId]) acc[l.bookId] = l.date; return acc; }, {});
+    const finishedDate = (b) => b.finishedAt ? new Date(b.finishedAt) : (lastLog[b.id] ? new Date(lastLog[b.id] + 'T12:00:00') : (b.addedAt ? new Date(b.addedAt) : null));
+    const dates = Array.from(new Set(logs.map(l => l.date))).sort();
+    let longest = 0, run = 0, prev = null;
+    dates.forEach(d => {
+        const cur = new Date(d + 'T12:00:00');
+        run = (prev && Math.round((cur - prev) / 86400000) === 1) ? run + 1 : 1;
+        longest = Math.max(longest, run); prev = cur;
+    });
+    const months = {};
+    finished.forEach(b => { const d = finishedDate(b); if (d) { const k = `${d.getFullYear()}-${d.getMonth()}`; months[k] = (months[k] || 0) + 1; } });
+    const notes = own.reduce((acc, b) => acc.concat(b.notes || []), []);
+    return {
+        owned: own.length,
+        finished: finished.length,
+        pages: finished.filter(b => b.format !== 'audio').reduce((s, b) => s + (parseInt(b.totalPages) || 0), 0),
+        bigBook: finished.filter(b => b.format !== 'audio' && parseInt(b.totalPages) >= 500).length,
+        authors: new Set(finished.map(b => (b.author || '').trim().toLowerCase()).filter(a => a && !a.startsWith('onbekend'))).size,
+        longestStreak: longest,
+        readingDays: dates.length,
+        quotes: notes.filter(n => n.type === 'quote').length,
+        reviews: own.filter(b => (b.review || '').trim().length > 0).length,
+        formats: new Set(finished.map(b => b.format || 'fysiek')).size,
+        seriesFinished: finished.filter(b => b.seriesName).length,
+        scanned: own.filter(b => b.isbn).length,
+        maxMonth: Math.max(0, ...Object.values(months)),
+        lent: own.filter(b => b.lentTo).length,
+        finishedDate,
+        finishedList: finished,
+    };
+};
+
+const BADGES = [
+    { id: 'eerste', name: 'Eerste boek uit', desc: 'Lees je eerste boek helemaal uit.', icon: BookOpen, stat: 'finished', target: 1 },
+    { id: 'boekenwurm', name: 'Boekenwurm', desc: 'Lees 10 boeken uit.', icon: Library, stat: 'finished', target: 10 },
+    { id: 'bibliothecaris', name: 'Bibliothecaris', desc: 'Lees 50 boeken uit.', icon: Library, stat: 'finished', target: 50 },
+    { id: 'eeuwig', name: 'Honderd verhalen', desc: 'Lees 100 boeken uit.', icon: Trophy, stat: 'finished', target: 100 },
+    { id: 'week', name: 'Een week lang', desc: 'Lees 7 dagen op rij.', icon: Flame, stat: 'longestStreak', target: 7 },
+    { id: 'maand', name: 'Een maand vol vuur', desc: 'Lees 30 dagen op rij.', icon: Flame, stat: 'longestStreak', target: 30 },
+    { id: 'honderddagen', name: 'Onblusbaar', desc: 'Lees 100 dagen op rij.', icon: Flame, stat: 'longestStreak', target: 100 },
+    { id: 'duizend', name: "Duizend bladzijden", desc: "Lees samen 1.000 pagina's uit.", icon: FileText, stat: 'pages', target: 1000 },
+    { id: 'tienduizend', name: "Tienduizend bladzijden", desc: "Lees samen 10.000 pagina's uit.", icon: FileText, stat: 'pages', target: 10000 },
+    { id: 'pil', name: 'Dikke pil', desc: "Lees een boek van 500+ pagina's uit.", icon: Book, stat: 'bigBook', target: 1 },
+    { id: 'marathon', name: 'Leesmarathon', desc: 'Lees 5 boeken uit in één maand.', icon: CalendarDays, stat: 'maxMonth', target: 5 },
+    { id: 'ontdekker', name: 'Ontdekkingsreiziger', desc: 'Lees boeken van 10 verschillende auteurs.', icon: Users, stat: 'authors', target: 10 },
+    { id: 'citaten', name: 'Citatenverzamelaar', desc: 'Bewaar 10 quotes.', icon: Quote, stat: 'quotes', target: 10 },
+    { id: 'recensent', name: 'Recensent', desc: 'Schrijf 5 reviews.', icon: Star, stat: 'reviews', target: 5 },
+    { id: 'formaten', name: 'Alle formaten', desc: 'Lees een papieren boek, e-book én audioboek uit.', icon: Headphones, stat: 'formats', target: 3 },
+    { id: 'reeks', name: 'Reeksjager', desc: 'Lees 5 boeken uit een reeks uit.', icon: Tag, stat: 'seriesFinished', target: 5 },
+    { id: 'scanner', name: 'Scanmeester', desc: 'Voeg 25 boeken toe met een ISBN.', icon: ScanBarcode, stat: 'scanned', target: 25 },
+    { id: 'verzamelaar', name: 'Verzamelaar', desc: 'Zet 100 boeken in je kast.', icon: Library, stat: 'owned', target: 100 },
+    { id: 'gul', name: 'Gulle gever', desc: 'Leen een boek uit aan iemand.', icon: Share2, stat: 'lent', target: 1 },
+];
+
+// ---------- "Wat lees ik hierna?" ----------
+function WhatNextModal({ books, shelves, onClose, onOpenBook }) {
+    const [format, setFormat] = useState('alle');
+    const [length, setLength] = useState('alle');
+    const [includeWishlist, setIncludeWishlist] = useState(false);
+    const [seed, setSeed] = useState(() => Math.random());
+
+    // Volgende deel in een reeks die je aan het lezen bent
+    const nextInSeries = (() => {
+        const bySeries = {};
+        books.forEach(b => { if (b.seriesName) (bySeries[b.seriesName.trim().toLowerCase()] ||= []).push(b); });
+        const out = [];
+        Object.values(bySeries).forEach(list => {
+            const done = list.filter(isFinishedBook).map(b => parseFloat(b.seriesNumber)).filter(n => !isNaN(n));
+            if (!done.length) return;
+            const maxDone = Math.max(...done);
+            const next = list.filter(b => !isFinishedBook(b) && parseFloat(b.seriesNumber) > maxDone).sort((a, b) => parseFloat(a.seriesNumber) - parseFloat(b.seriesNumber))[0];
+            if (next) out.push(next);
+        });
+        return out.slice(0, 4);
+    })();
+
+    const candidates = books.filter(b => {
+        if (isFinishedBook(b)) return false;
+        if ((parseInt(b.pagesRead) || 0) > 0) return false;
+        if (b.shelfId === 'wishlist' && !includeWishlist) return false;
+        if (format !== 'alle' && (b.format || 'fysiek') !== format) return false;
+        const p = parseInt(b.totalPages) || 0;
+        if (length === 'kort' && !(p > 0 && p < 250)) return false;
+        if (length === 'middel' && !(p >= 250 && p <= 450)) return false;
+        if (length === 'lang' && !(p > 450)) return false;
+        return true;
+    });
+    const pick = candidates.length ? candidates[Math.floor(seed * candidates.length) % candidates.length] : null;
+    const shelfName = (b) => b.shelfId === 'wishlist' ? 'Wensenlijst' : (shelves.find(s => s.id === b.shelfId)?.name || '');
+
+    const Chip = ({ active, onClick, children }) => (
+        <button type="button" onClick={onClick} className={`px-3 py-1.5 rounded-full text-xs font-bold border transition-colors ${active ? 'bg-amber-500 text-white border-amber-500' : 'bg-white text-stone-600 border-stone-200 hover:border-stone-400'}`}>{children}</button>
+    );
+
+    return (
+        <div className="fixed inset-0 bg-stone-950/70 flex items-end sm:items-center justify-center sm:p-4 z-[120] backdrop-blur-sm" onClick={onClose}>
+            <div className="bg-white rounded-t-3xl sm:rounded-3xl w-full max-w-lg shadow-2xl flex flex-col max-h-[92dvh] animate-fade-in" onClick={e => e.stopPropagation()}>
+                <div className="flex justify-between items-center p-5 pb-3">
+                    <h3 className="text-2xl font-bold text-stone-800">Wat lees ik hierna?</h3>
+                    <button onClick={onClose} className="text-stone-400 hover:text-stone-700 p-1.5 rounded-full" aria-label="Sluiten"><X size={22} /></button>
+                </div>
+                <div className="px-5 pb-5 overflow-y-auto">
+                    <div className="flex flex-wrap gap-2 mb-2">
+                        {[['alle', 'Alles'], ['fysiek', 'Papier'], ['ebook', 'E-book'], ['audio', 'Audio']].map(([k, l]) => <Chip key={k} active={format === k} onClick={() => setFormat(k)}>{l}</Chip>)}
+                    </div>
+                    <div className="flex flex-wrap gap-2 mb-2">
+                        {[['alle', 'Elke lengte'], ['kort', 'Kort (< 250 p.)'], ['middel', 'Gemiddeld'], ['lang', 'Lang (450+ p.)']].map(([k, l]) => <Chip key={k} active={length === k} onClick={() => setLength(k)}>{l}</Chip>)}
+                    </div>
+                    <label className="flex items-center gap-2 text-sm font-medium text-stone-600 mb-5 cursor-pointer">
+                        <input type="checkbox" checked={includeWishlist} onChange={e => setIncludeWishlist(e.target.checked)} className="w-4 h-4 accent-amber-500" /> Ook boeken van mijn wensenlijst
+                    </label>
+
+                    {pick ? (
+                        <div className="flex gap-4 items-start bg-stone-50 border border-stone-200 rounded-2xl p-4 animate-fade-in" key={pick.id}>
+                            <div className="w-24 aspect-[2/3] relative overflow-hidden book-cover bg-stone-200 flex-shrink-0 flex items-center justify-center">
+                                {pick.cover ? <img src={pick.cover} alt="" className="absolute inset-0 w-full h-full object-cover" /> : <Book className="text-stone-400" size={28} />}
+                            </div>
+                            <div className="flex-1 min-w-0">
+                                <p className="font-serif text-xl font-bold text-stone-800 leading-tight">{pick.title}</p>
+                                <p className="text-sm text-stone-500 mt-1">{pick.author}</p>
+                                <p className="text-xs text-stone-500 mt-2">{[shelfName(pick), pick.totalPages ? `${pick.totalPages} ${pick.format === 'audio' ? 'min.' : "pagina's"}` : null].filter(Boolean).join(', ')}</p>
+                                <div className="flex flex-wrap gap-2 mt-4">
+                                    <button onClick={() => onOpenBook(pick, 'leessessie')} className="bg-amber-500 hover:bg-amber-600 text-white px-4 py-2 rounded-xl font-bold text-sm flex items-center gap-1.5"><Play size={14} fill="currentColor" /> Begin met lezen</button>
+                                    <button onClick={() => setSeed(Math.random())} disabled={candidates.length < 2} className="bg-white border border-stone-200 text-stone-700 px-3 py-2 rounded-xl font-bold text-sm flex items-center gap-1.5 disabled:opacity-40"><RefreshCw size={14} /> Iets anders</button>
+                                </div>
+                            </div>
+                        </div>
+                    ) : (
+                        <p className="text-sm text-stone-500 bg-stone-50 border border-stone-200 rounded-2xl p-4">Geen ongelezen boeken die passen. Probeer een andere lengte of neem je wensenlijst mee.</p>
+                    )}
+                    <p className="text-xs text-stone-400 mt-2">Gekozen uit {candidates.length} ongelezen boek{candidates.length === 1 ? '' : 'en'}.</p>
+
+                    {nextInSeries.length > 0 && (
+                        <div className="mt-6">
+                            <h4 className="font-bold text-stone-800 mb-2">Volgende deel in je reeksen</h4>
+                            <div className="space-y-2">
+                                {nextInSeries.map(b => (
+                                    <button key={b.id} onClick={() => onOpenBook(b, 'overzicht')} className="w-full flex items-center gap-3 p-2 rounded-xl border border-stone-200 bg-white hover:border-amber-400 text-left">
+                                        <div className="w-9 h-12 relative overflow-hidden book-cover bg-stone-200 flex-shrink-0">{b.cover && <img src={b.cover} alt="" className="absolute inset-0 w-full h-full object-cover" />}</div>
+                                        <div className="min-w-0"><p className="font-bold text-sm text-stone-800 truncate">{b.title}</p><p className="text-xs text-stone-500">{b.seriesName}, deel {b.seriesNumber}</p></div>
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
+                    )}
+                </div>
+            </div>
+        </div>
+    );
+}
+
+// ---------- Jaaroverzicht als afbeelding (om te delen) ----------
+const makeYearImage = async ({ year, name, finished, pages, days, longest, topAuthor, avgRating }) => {
+    try { await Promise.all([document.fonts.load('700 80px Literata'), document.fonts.load('italic 400 30px Literata'), document.fonts.load('600 30px Figtree')]); } catch (e) {}
+    const W = 1080, H = 1350, M = 90;
+    const c = document.createElement('canvas'); c.width = W; c.height = H;
+    const x = c.getContext('2d');
+    const serif = (w, s, it = '') => `${it} ${w} ${s}px Literata, Georgia, serif`;
+    const sans = (w, s) => `${w} ${s}px Figtree, system-ui, sans-serif`;
+    const fit = (text, maxW) => { let t = String(text); if (x.measureText(t).width <= maxW) return t; while (t.length > 1 && x.measureText(t + '…').width > maxW) t = t.slice(0, -1); return t + '…'; };
+
+    x.fillStyle = '#EFE6D2'; x.fillRect(0, 0, W, H);
+    x.fillStyle = 'rgba(91,66,38,0.05)';
+    for (let i = 0; i < 2500; i++) x.fillRect(Math.random() * W, Math.random() * H, 1.5, 1.5);
+
+    // Houten band bovenaan
+    x.fillStyle = '#3B2A1C'; x.fillRect(0, 0, W, 120);
+    x.fillStyle = '#DDB872'; x.font = serif(700, 40); x.fillText('BoekenPlank', M, 76);
+
+    x.fillStyle = '#2B2118'; x.font = serif(700, 74); x.fillText(`Mijn leesjaar ${year}`, M, 250);
+    if (name) { x.fillStyle = '#5F5040'; x.font = serif(400, 32, 'italic'); x.fillText(name, M, 302); }
+
+    x.fillStyle = '#3A5A45'; x.font = serif(700, 230); x.fillText(String(finished.length), M - 8, 540);
+    const numW = x.measureText(String(finished.length)).width;
+    x.fillStyle = '#2B2118'; x.font = sans(600, 36); x.fillText(finished.length === 1 ? 'boek uitgelezen' : 'boeken uitgelezen', M + numW + 24, 520);
+
+    const stats = [[pages.toLocaleString('nl-BE'), "pagina's"], [String(days), 'leesdagen'], [String(longest), 'dagen op rij']];
+    stats.forEach(([v, l], i) => {
+        const sx = M + i * 310;
+        x.fillStyle = '#2B2118'; x.font = serif(700, 62); x.fillText(v, sx, 660);
+        x.fillStyle = '#5F5040'; x.font = sans(500, 26); x.fillText(l, sx, 700);
+    });
+    x.fillStyle = '#B8893B'; x.fillRect(M, 745, W - 2 * M, 3);
+
+    let y = 810;
+    x.fillStyle = '#2B2118'; x.font = serif(700, 34); x.fillText('Uitgelezen', M, y);
+    const extra = [topAuthor ? `Meest gelezen: ${topAuthor}` : null, avgRating ? `Gemiddelde score ${avgRating.toFixed(1)}/5` : null].filter(Boolean).join('   ');
+    if (extra) { x.fillStyle = '#5F5040'; x.font = sans(500, 22); x.textAlign = 'right'; x.fillText(fit(extra, 560), W - M, y); x.textAlign = 'left'; }
+    y += 52;
+    // Plank met ruggen onderaan; de lijst stopt ruim erboven
+    const plankY = H - 70;
+    const maxItems = Math.max(1, Math.floor((plankY - 150 - y) / 66));
+    const shown = finished.length > maxItems ? maxItems - 1 : finished.length;
+    finished.slice(0, shown).forEach(b => {
+        x.fillStyle = '#2B2118'; x.font = serif(600, 30); x.fillText(fit(b.title, W - 2 * M), M, y);
+        if (b.author) { x.fillStyle = '#7F6D58'; x.font = sans(500, 21); x.fillText(fit(b.author, W - 2 * M), M, y + 28); }
+        y += 66;
+    });
+    if (finished.length > shown) { x.fillStyle = '#5F5040'; x.font = serif(400, 26, 'italic'); x.fillText(`en nog ${finished.length - shown} andere`, M, y); }
+
+    let bx = M;
+    const spines = finished.length ? finished : [{ title: 'a' }, { title: 'b' }, { title: 'c' }];
+    for (let i = 0; bx < W - M - 20 && i < 60; i++) {
+        const b = spines[i % spines.length];
+        const h = hashStr((b.id || b.title) + i);
+        const w = 18 + (h % 16), ht = 70 + (h % 40);
+        x.fillStyle = SPINE_COLORS[h % SPINE_COLORS.length]; x.fillRect(bx, plankY - ht, w, ht);
+        x.fillStyle = 'rgba(221,184,114,.7)'; x.fillRect(bx + 3, plankY - ht + 10, w - 6, 2);
+        bx += w + 3;
+    }
+    x.fillStyle = '#6B4A2E'; x.fillRect(M - 20, plankY, W - 2 * M + 40, 16);
+    x.fillStyle = '#4A3322'; x.fillRect(M - 20, plankY + 16, W - 2 * M + 40, 6);
+
+    return new Promise(resolve => c.toBlob(resolve, 'image/png'));
+};
+
+const downloadBlob = (blob, filename) => {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = filename;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+};
 
 function BookList({ books, onSelect, isDragMode, onDragStart, allLibraries }) {
     return (
@@ -3515,7 +4086,7 @@ function BookList({ books, onSelect, isDragMode, onDragStart, allLibraries }) {
                         className={`group relative flex flex-col transition-all hover:-translate-y-2 ${isDragMode ? 'cursor-move animate-pulse-slow ring-2 ring-amber-500 rounded-2xl bg-white p-1' : 'cursor-pointer'}`} 
                         onClick={() => !isDragMode && onSelect(book)}
                     >
-                        <div className={`aspect-[2/3] rounded-2xl overflow-hidden shadow-md mb-2 relative border ${book._owner ? 'border-purple-300 bg-purple-50' : 'border-stone-200/50 bg-stone-200'}`}>
+                        <div className={`aspect-[2/3] book-cover overflow-hidden mb-2 relative ${book._owner ? 'ring-2 ring-purple-300 bg-purple-50' : 'bg-stone-200'}`}>
                             <div className="absolute inset-0 flex flex-col items-center justify-center p-2 text-center"><Book className="text-stone-300 mb-1" size={24} /><span className="text-[8px] sm:text-[9px] font-bold text-stone-400 leading-tight line-clamp-3">{book.title}</span></div>
                             {book.cover && !book.cover.includes('placeholder') && (<img src={book.cover} alt={book.title} loading="lazy" className="absolute inset-0 w-full h-full object-cover" draggable="false" onError={(e) => { e.currentTarget.style.display = 'none'; }} />)}
                             
