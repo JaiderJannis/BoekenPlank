@@ -76,49 +76,72 @@ const bestGoogleCover = (links) => {
     return url.replace('http:', 'https:').replace('&edge=curl', '');
 };
 
-// Zoekt boekgegevens + kaft op basis van ISBN (Google Books + Open Library)
+const isbn13to10 = (s) => {
+    if (!/^978\d{10}$/.test(s)) return null;
+    const core = s.slice(3, 12);
+    const sum = core.split('').reduce((acc, d, i) => acc + parseInt(d) * (10 - i), 0);
+    const check = (11 - (sum % 11)) % 11;
+    return core + (check === 10 ? 'X' : String(check));
+};
+
+const fetchJson = async (url) => {
+    try {
+        const res = await fetch(url);
+        if (res.status === 429) return { rateLimited: true };
+        if (!res.ok) return null;
+        return await res.json();
+    } catch (e) { return null; }
+};
+
+// Zoekt boekgegevens + kaft op basis van ISBN (Google Books + Open Library, tegelijk)
 const lookupIsbn = async (isbn) => {
-    const result = { isbn, title: '', author: '', totalPages: '', cover: '', tags: '', found: false };
+    const result = { isbn, title: '', author: '', totalPages: '', cover: '', tags: '', found: false, rateLimited: false };
     const coverCandidates = [];
+    const isbn10 = isbn13to10(isbn);
 
-    try {
-        const res = await fetch(`https://www.googleapis.com/books/v1/volumes?q=isbn:${isbn}`);
-        if (res.ok) {
-            const data = await res.json();
-            const v = data.items?.[0]?.volumeInfo;
-            if (v) {
-                result.found = true;
-                result.title = v.title || '';
-                result.author = (v.authors || []).join(', ');
-                result.totalPages = v.pageCount || '';
-                result.tags = (v.categories || []).join(', ');
-                if (v.imageLinks) coverCandidates.push(bestGoogleCover(v.imageLinks));
-            }
+    const googleLookup = async () => {
+        // Eerst als ISBN-veld, daarna als gewone zoekterm (soms staat het ISBN alleen zo geïndexeerd)
+        const queries = [`isbn:${isbn}`, isbn10 ? `isbn:${isbn10}` : null, isbn].filter(Boolean);
+        for (const q of queries) {
+            const data = await fetchJson(`https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(q)}&maxResults=3`);
+            if (data && data.rateLimited) { result.rateLimited = true; return null; }
+            const item = (data?.items || []).find(it => (it.volumeInfo?.industryIdentifiers || []).some(id => cleanIsbn(id.identifier) === isbn || cleanIsbn(id.identifier) === isbn10)) || (q.startsWith('isbn:') ? data?.items?.[0] : null);
+            if (item) return item.volumeInfo;
         }
-    } catch (e) { console.warn('Google Books lookup mislukt', e); }
+        return null;
+    };
+    const openLibraryLookup = async () => {
+        const keys = [isbn, isbn10].filter(Boolean).map(k => `ISBN:${k}`).join(',');
+        const data = await fetchJson(`https://openlibrary.org/api/books?bibkeys=${keys}&format=json&jscmd=data`);
+        return data ? (data[`ISBN:${isbn}`] || (isbn10 && data[`ISBN:${isbn10}`]) || null) : null;
+    };
 
-    try {
-        const res = await fetch(`https://openlibrary.org/api/books?bibkeys=ISBN:${isbn}&format=json&jscmd=data`);
-        if (res.ok) {
-            const data = await res.json();
-            const ol = data[`ISBN:${isbn}`];
-            if (ol) {
-                result.found = true;
-                if (!result.title) result.title = ol.title || '';
-                if (!result.author) result.author = (ol.authors || []).map(a => a.name).join(', ');
-                if (!result.totalPages) result.totalPages = ol.number_of_pages || '';
-                if (!result.tags) result.tags = (ol.subjects || []).slice(0, 3).map(s => s.name).join(', ');
-                if (ol.cover) coverCandidates.unshift(ol.cover.large || ol.cover.medium);
-            }
-        }
-    } catch (e) { console.warn('Open Library lookup mislukt', e); }
+    const [v, ol] = await Promise.all([googleLookup(), openLibraryLookup()]);
+
+    if (v) {
+        result.found = true;
+        result.title = v.subtitle && v.title && v.title.length < 25 ? `${v.title}: ${v.subtitle}` : (v.title || '');
+        result.author = (v.authors || []).join(', ');
+        result.totalPages = v.pageCount || '';
+        result.tags = (v.categories || []).join(', ');
+        if (v.imageLinks) coverCandidates.push(bestGoogleCover(v.imageLinks));
+    }
+    if (ol) {
+        result.found = true;
+        if (!result.title) result.title = ol.title || '';
+        if (!result.author) result.author = (ol.authors || []).map(a => a.name).join(', ');
+        if (!result.totalPages) result.totalPages = ol.number_of_pages || '';
+        if (!result.tags) result.tags = (ol.subjects || []).slice(0, 3).map(s => s.name).join(', ');
+        if (ol.cover) coverCandidates.unshift(ol.cover.large || ol.cover.medium);
+    }
 
     // Open Library heeft vaak een kaft op ISBN, ook als de metadata ontbreekt
     coverCandidates.push(`https://covers.openlibrary.org/b/isbn/${isbn}-L.jpg?default=false`);
-
     for (const url of coverCandidates.filter(Boolean)) {
         if (await checkImage(url)) { result.cover = url; break; }
     }
+    // Wel gegevens maar geen kaft: zoek een kaft op titel + auteur
+    if (!result.cover && result.title) result.cover = await lookupCoverByTitle(result.title, result.author);
     return result;
 };
 
@@ -458,6 +481,11 @@ const SHELF_COLORS = [
 ];
 
 const CHANGELOG = [
+    { version: "12.1.1", date: "December 2026", changes: [
+        "Boek opzoeken na het scannen is sneller (beide bronnen tegelijk) en vindt meer boeken: ook via ISBN-10 en als gewone zoekterm.",
+        "Geen kaft bij het ISBN? Dan wordt er gezocht op titel en auteur.",
+        "Duidelijke melding als Google Books tijdelijk overbelast is."
+    ] },
     { version: "12.1.0", date: "December 2026", changes: [
         "Fix: ISBN-barcodes werden bijna nooit herkend. De scanner leest nu het volledige camerabeeld (ingebouwde barcodelezer op Android, ZXing op iPhone) en herkent een boek meestal binnen een halve seconde.",
         "Zaklamp en automatisch scherpstellen waar je toestel dat ondersteunt.",
@@ -1208,7 +1236,8 @@ function BoekenApp() {
             tags: p.tags || info.tags,
         }));
         setIsLookingUpIsbn(false);
-        if (!info.found) showToast('Niet online gevonden. Het ISBN is ingevuld, vul de rest zelf aan.', 'info');
+        if (!info.found && info.rateLimited) showToast('Google Books is even overbelast. Probeer over een minuutje opnieuw, of vul het boek zelf aan.', 'error');
+        else if (!info.found) showToast(`ISBN ${isbn} staat niet in Google Books of Open Library. Vul titel en auteur zelf in.`, 'info');
         else if (!info.cover) showToast(`"${info.title}" gevonden, maar zonder kaft. Maak eventueel een foto.`, 'info');
         else showToast(`"${info.title}" gevonden!`);
     };
