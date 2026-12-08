@@ -3,7 +3,7 @@
 //   Je boeken zelf bewaart Firestore offline (zie app.js); die verzoeken laten we hier met rust.
 // - Meldingen: tonen en openen van de app bij een klik.
 
-const VERSION = 'v13.1.0';
+const VERSION = 'v13.2.0';
 const APP_CACHE = `boekenplank-app-${VERSION}`;
 const CDN_CACHE = 'boekenplank-cdn';
 const APP_SHELL = ['./', './index.html', './app.js', './style.css', './manifest.webmanifest', './apple-touch-icon.png', './favicon-32x32.png'];
