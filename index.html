@@ -25,14 +25,17 @@
     <!-- Optioneel: Standaard .ico bestand als terugval voor hele oude browsers -->
     <link rel="icon" href="favicon.ico">
 
+    <!-- Web App Manifest (nodig om de app op Android te installeren) -->
+    <link rel="manifest" href="manifest.webmanifest">
+
     <!-- Tailwind CSS voor de styling -->
     <script src="https://cdn.tailwindcss.com"></script>
     
     <!-- Babel standalone om React (JSX) direct in de browser te compileren -->
-    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone@7.26.4/babel.min.js"></script>
     
-    <!-- HTML5 QRCode scanner voor de ISBN camera functie -->
-    <script src="https://unpkg.com/html5-qrcode" type="text/javascript"></script>
+    <!-- HTML5 QRCode scanner voor de ISBN barcode camera functie (vaste versie) -->
+    <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" type="text/javascript"></script>
 
     <!-- Koppel je eigen CSS bestand -->
     <link rel="stylesheet" href="style.css">
