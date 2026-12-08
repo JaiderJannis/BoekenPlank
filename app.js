@@ -434,15 +434,15 @@ function IsbnScanner({ onDetected, onClose }) {
                             <video ref={videoRef} id="isbn-video" playsInline muted autoPlay className="absolute inset-0 w-full h-full object-cover"></video>
                             {/* Kader: de strook waarin gezocht wordt */}
                             <div className="absolute inset-x-[5%] top-1/2 -translate-y-1/2 h-[45%] pointer-events-none rounded-lg" style={{ boxShadow: '0 0 0 9999px rgba(0,0,0,.45)' }}>
-                                <span className="absolute -left-0.5 -top-0.5 w-6 h-6 border-l-4 border-t-4 border-orange-300 rounded-tl-lg"></span>
-                                <span className="absolute -right-0.5 -top-0.5 w-6 h-6 border-r-4 border-t-4 border-orange-300 rounded-tr-lg"></span>
-                                <span className="absolute -left-0.5 -bottom-0.5 w-6 h-6 border-l-4 border-b-4 border-orange-300 rounded-bl-lg"></span>
-                                <span className="absolute -right-0.5 -bottom-0.5 w-6 h-6 border-r-4 border-b-4 border-orange-300 rounded-br-lg"></span>
+                                <span className="absolute -left-0.5 -top-0.5 w-6 h-6 border-l-4 border-t-4 border-amber-400 rounded-tl-lg"></span>
+                                <span className="absolute -right-0.5 -top-0.5 w-6 h-6 border-r-4 border-t-4 border-amber-400 rounded-tr-lg"></span>
+                                <span className="absolute -left-0.5 -bottom-0.5 w-6 h-6 border-l-4 border-b-4 border-amber-400 rounded-bl-lg"></span>
+                                <span className="absolute -right-0.5 -bottom-0.5 w-6 h-6 border-r-4 border-b-4 border-amber-400 rounded-br-lg"></span>
                                 <div className="scan-line"></div>
                             </div>
                             {starting && <div className="absolute inset-0 flex items-center justify-center text-white/80 text-sm font-bold gap-2"><Loader2 size={18} className="animate-spin"/> Camera starten...</div>}
                             {torchAvailable && (
-                                <button onClick={toggleTorch} className={`absolute bottom-3 right-3 p-2.5 rounded-full shadow-lg ${torchOn ? 'bg-orange-300 text-stone-900' : 'bg-black/60 text-white'}`} aria-label="Zaklamp"><Flashlight size={20}/></button>
+                                <button onClick={toggleTorch} className={`absolute bottom-3 right-3 p-2.5 rounded-full shadow-lg ${torchOn ? 'bg-amber-400 text-stone-900' : 'bg-black/60 text-white'}`} aria-label="Zaklamp"><Flashlight size={20}/></button>
                             )}
                         </div>
                     ) : (
@@ -515,6 +515,12 @@ const SHELF_COLORS = [
 ];
 
 const CHANGELOG = [
+    { version: "13.0.0", date: "December 2026", changes: [
+        "Nieuw design: standaard donker, met amber en oranje als accent, zodat je kaften eruit springen.",
+        "Nieuw lettertype (Manrope) en het oorspronkelijke amber-oranje logo is terug.",
+        "Het lichte thema is weer de vertrouwde stijl; wisselen kan via je profielmenu.",
+        "De boekenkast-weergave is verwijderd; de boekvormige kaften blijven."
+    ] },
     { version: "12.1.2", date: "December 2026", changes: [
         "Fix: na 1-2 scans meldde Google Books al 'overbelast'. BoekenPlank gebruikt nu een eigen sleutel met een eigen limiet, doet maximaal één opzoeking per scan en onthoudt eerdere resultaten.",
         "Fix: titelsuggesties van Open Library werkten niet (verkeerd adres)."
@@ -665,7 +671,8 @@ function BoekenApp() {
     const [isDragMode, setIsDragMode] = useState(false);
     
     const [notificationsAllowed, setNotificationsAllowed] = useState(window.Notification && Notification.permission === 'granted');
-    const [darkMode, setDarkMode] = useState(() => localStorage.getItem('theme') === 'dark');
+    // Standaard donker. Nieuwe sleutel 'themeChoice': de oude 'theme' werd altijd op 'light' gezet.
+    const [darkMode, setDarkMode] = useState(() => { try { return localStorage.getItem('themeChoice') !== 'light'; } catch (e) { return true; } });
 
     // Admin Logging State
     const [activityLogs, setActivityLogs] = useState([]);
@@ -674,11 +681,13 @@ function BoekenApp() {
     useEffect(() => {
         if (darkMode) {
             document.documentElement.classList.add('dark');
-            localStorage.setItem('theme', 'dark');
+            try { localStorage.setItem('themeChoice', 'dark'); } catch (e) {}
         } else {
             document.documentElement.classList.remove('dark');
-            localStorage.setItem('theme', 'light');
+            try { localStorage.setItem('themeChoice', 'light'); } catch (e) {}
         }
+        const meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) meta.setAttribute('content', darkMode ? '#111216' : '#1c1917');
     }, [darkMode]);
 
     useEffect(() => {
@@ -773,11 +782,9 @@ function BoekenApp() {
 
     // Nieuw design & functies
     const [isWhatNextOpen, setIsWhatNextOpen] = useState(false);
-    const [viewMode, setViewMode] = useState(() => { try { return localStorage.getItem('viewMode') || 'kaften'; } catch (e) { return 'kaften'; } });
     const [isSharingYear, setIsSharingYear] = useState(false);
     const restoreInputRef = useRef(null);
 
-    useEffect(() => { try { localStorage.setItem('viewMode', viewMode); } catch (e) {} }, [viewMode]);
 
     // Melding wanneer je een nieuwe badge verdient
     useEffect(() => {
@@ -1802,22 +1809,21 @@ function BoekenApp() {
     if (loading) return <div className="flex h-screen items-center justify-center bg-stone-100"><div className="animate-spin text-amber-600"><BookOpen size={48} /></div></div>;
     if (dbError) return <div className="flex-1 bg-stone-100 flex items-center justify-center p-4 min-h-screen"><div className="bg-white rounded-3xl p-8 max-w-md w-full text-center border-2 border-red-500"><h3>Database Fout</h3><button onClick={() => window.location.reload()} className="mt-4 bg-stone-900 text-white font-bold py-2 px-4 rounded-xl">Herladen</button></div></div>;
     if (!user) return (
-        <div className="flex-1 paper-grain flex items-center justify-center p-5 min-h-[100dvh]">
-            <div className="w-full max-w-sm">
-                <div className="bookcase mb-8" style={{ '--row': '150px', '--plank': '14px', padding: '12px 14px 0' }} aria-hidden="true">
-                    <div className="bookcase-row justify-center">
-                        {[['De avond is ongemak', 34, 118], ['Het diner', 28, 104], ['Max Havelaar', 40, 128], ['Kaas', 24, 96], ['De Aanslag', 32, 122], ['Het gouden ei', 30, 110], ['Pluk van de Petteflet', 38, 126]].map(([t, w, h], i) => (
-                            <div key={t} className="spine-slot"><div className="spine" style={{ width: w, height: h, backgroundColor: SPINE_COLORS[i * 3 % SPINE_COLORS.length], cursor: 'default' }}><span className="spine-band"></span><span className="spine-title" style={{ fontSize: 10 }}>{t}</span></div></div>
-                        ))}
-                    </div>
+        <div className="flex-1 bg-stone-100 flex items-center justify-center p-5 min-h-[100dvh]">
+            <div className="w-full max-w-sm text-center">
+                {/* Drie kaften in een waaier */}
+                <div className="relative h-48 mb-10" aria-hidden="true">
+                    <div className="book-cover absolute left-1/2 top-4 w-28 aspect-[2/3] -translate-x-[95%] -rotate-12 bg-gradient-to-br from-stone-600 to-stone-800"></div>
+                    <div className="book-cover absolute left-1/2 top-4 w-28 aspect-[2/3] -translate-x-[5%] rotate-12 bg-gradient-to-br from-orange-500 to-red-600"></div>
+                    <div className="book-cover absolute left-1/2 top-0 w-32 aspect-[2/3] -translate-x-1/2 brand-tile flex items-center justify-center"><Library className="text-white" size={44} strokeWidth={1.75} /></div>
                 </div>
-                <h1 className="text-5xl font-bold text-stone-800 text-center">BoekenPlank</h1>
-                <p className="font-serif italic text-lg text-stone-600 text-center mt-3 mb-10">Je eigen boekenkast, altijd bij de hand.</p>
-                <button onClick={handleLogin} className="w-full bg-amber-500 hover:bg-amber-600 text-white font-bold py-4 px-6 rounded-xl shadow-lg flex items-center justify-center gap-3">
+                <h1 className="text-5xl font-extrabold text-stone-800">BoekenPlank</h1>
+                <p className="text-lg text-stone-500 mt-3 mb-10">Je boeken, je voortgang en je leeslijst op één plek.</p>
+                <button onClick={handleLogin} className="w-full bg-white border border-stone-200 hover:border-stone-400 text-stone-800 font-bold py-4 px-6 rounded-2xl shadow-lg flex items-center justify-center gap-3">
                     <svg width="20" height="20" viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"/><path fill="#FF3D00" d="m6.3 14.7 6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z"/></svg>
                     Inloggen met Google
                 </button>
-                <p className="text-xs text-stone-500 text-center mt-4">Je boeken worden veilig in de cloud bewaard en staan op al je toestellen.</p>
+                <p className="text-xs text-stone-500 mt-4">Je bibliotheek wordt veilig bewaard en staat op al je toestellen.</p>
             </div>
         </div>
     );
@@ -2022,9 +2028,9 @@ function BoekenApp() {
         <div className="flex flex-col bg-stone-100 h-[100dvh] overflow-hidden relative">
             
             <div className="w-full flex flex-col z-30 flex-shrink-0">
-                <div className="md:hidden wood-panel text-orange-100 px-4 py-3 flex items-center justify-between shadow-md" style={{ paddingTop: 'max(env(safe-area-inset-top), 12px)' }}>
-                    <div className="flex items-center gap-2.5"><BrandMark size={26} /><span className="font-serif font-bold text-xl tracking-tight">BoekenPlank</span></div>
-                    <button onClick={() => setIsWhatNextOpen(true)} className="flex items-center gap-1.5 text-xs font-bold text-orange-200 bg-white/5 border border-orange-300/25 px-3 py-1.5 rounded-full" aria-label="Wat lees ik hierna?"><Sparkles size={14}/> Wat nu?</button>
+                <div className="md:hidden bg-stone-900 text-white px-4 py-3 flex items-center justify-between shadow-md" style={{ paddingTop: 'max(env(safe-area-inset-top), 12px)' }}>
+                    <div className="flex items-center gap-2.5"><BrandMark size={26} /><span className="font-extrabold text-xl tracking-tight">Boeken<span className="text-amber-500">Plank</span></span></div>
+                    <button onClick={() => setIsWhatNextOpen(true)} className="flex items-center gap-1.5 text-xs font-bold text-amber-400 bg-white/5 border border-amber-500/30 px-3 py-1.5 rounded-full" aria-label="Wat lees ik hierna?"><Sparkles size={14}/> Wat nu?</button>
                 </div>
             </div>
 
@@ -2033,11 +2039,11 @@ function BoekenApp() {
                     <div className="fixed inset-0 bg-black/60 z-40 md:hidden backdrop-blur-sm transition-opacity" onClick={() => setIsMobileMenuOpen(false)}></div>
                 )}
 
-                <nav className={`fixed inset-y-0 left-0 z-40 wood-panel text-stone-100 flex flex-col shadow-2xl transform transition-all duration-300 md:relative md:translate-x-0 ${isMobileMenuOpen ? 'translate-x-0 w-72' : '-translate-x-full w-72'} ${isDesktopCollapsed ? 'md:w-20' : 'md:w-72'}`}>
+                <nav className={`fixed inset-y-0 left-0 z-40 bg-stone-900 text-stone-100 flex flex-col shadow-2xl transform transition-all duration-300 md:relative md:translate-x-0 ${isMobileMenuOpen ? 'translate-x-0 w-72' : '-translate-x-full w-72'} ${isDesktopCollapsed ? 'md:w-20' : 'md:w-72'}`}>
                     <div className="p-6 pb-2 border-b border-white/10">
                         <div className="flex justify-between items-center mb-6">
                             {!isDesktopCollapsed && (
-                                <div className="flex items-center gap-3"><BrandMark size={34} /><h1 className="text-2xl font-bold text-orange-100">BoekenPlank</h1></div>
+                                <div className="flex items-center gap-3"><BrandMark size={34} /><h1 className="text-2xl font-extrabold">Boeken<span className="text-amber-500">Plank</span></h1></div>
                             )}
                             {isDesktopCollapsed && (
                                 <div className="w-full flex flex-col items-center gap-4">
@@ -2117,7 +2123,7 @@ function BoekenApp() {
 
                     <div className="p-6 flex-1 overflow-y-auto hide-scrollbar flex flex-col">
                         <div className="flex flex-col gap-2 flex-1">
-                            {!isDesktopCollapsed ? <p className="text-xs font-semibold text-orange-300/70 mb-1 ml-2">Bibliotheek</p> : <div className="h-4"></div>}
+                            {!isDesktopCollapsed ? <p className="text-xs font-semibold text-stone-500 mb-1 ml-2">Bibliotheek</p> : <div className="h-4"></div>}
                             <button onClick={() => switchTab('alle')} className={`flex items-center py-3 rounded-xl transition-all font-medium ${isDesktopCollapsed ? 'justify-center px-0 mx-2' : 'gap-3 px-4'} nav-item ${activeTab === 'alle' ? 'is-active' : ''}`} title={isDesktopCollapsed ? "Alle Boeken" : ""}>
                                 <BookOpen size={20} className="flex-shrink-0"/>
                                 {!isDesktopCollapsed && <span className="whitespace-nowrap">Alle Boeken</span>}
@@ -2127,7 +2133,7 @@ function BoekenApp() {
                                 {!isDesktopCollapsed && <span className="whitespace-nowrap">Schappen</span>}
                             </button>
                             
-                            {!isDesktopCollapsed ? <p className="text-xs font-semibold text-orange-300/70 mb-1 ml-2 mt-4">Mijn Lijsten</p> : <div className="h-4"></div>}
+                            {!isDesktopCollapsed ? <p className="text-xs font-semibold text-stone-500 mb-1 ml-2 mt-4">Mijn Lijsten</p> : <div className="h-4"></div>}
                             <button onClick={() => switchTab('wensenlijst')} className={`flex items-center py-3 rounded-xl transition-all font-medium ${isDesktopCollapsed ? 'justify-center px-0 mx-2' : 'gap-3 px-4'} nav-item ${activeTab === 'wensenlijst' ? 'is-active' : ''}`} title={isDesktopCollapsed ? "Wensenlijst" : ""}>
                                 <BookmarkPlus size={20} className="flex-shrink-0"/>
                                 {!isDesktopCollapsed && <span className="whitespace-nowrap">Wensenlijst</span>}
@@ -2149,14 +2155,14 @@ function BoekenApp() {
                                 {!isDesktopCollapsed && <span className="whitespace-nowrap">Badges</span>}
                             </button>
 
-                            {!isDesktopCollapsed ? <p className="text-xs font-semibold text-orange-300/70 mb-1 ml-2 mt-4">Community</p> : <div className="h-4"></div>}
+                            {!isDesktopCollapsed ? <p className="text-xs font-semibold text-stone-500 mb-1 ml-2 mt-4">Community</p> : <div className="h-4"></div>}
                             <button onClick={() => switchTab('ontdekken')} className={`flex items-center py-3 rounded-xl transition-all font-medium ${isDesktopCollapsed ? 'justify-center px-0 mx-2' : 'gap-3 px-4'} nav-item ${activeTab === 'ontdekken' ? 'is-active' : ''}`} title={isDesktopCollapsed ? "Ontdekken" : ""}>
                                 <Users size={20} className="flex-shrink-0"/>
                                 {!isDesktopCollapsed && <span className="whitespace-nowrap">Ontdekken</span>}
                             </button>
                         </div>
                         <div className="mt-6 pt-4 border-t border-white/10 flex flex-col items-center justify-center gap-1 pb-2">
-                            {!isDesktopCollapsed && <p className="text-xs font-bold text-orange-200/40">© Copyright by Jaider</p>}
+                            {!isDesktopCollapsed && <p className="text-xs font-bold text-stone-600">© Copyright by Jaider</p>}
                             <button onClick={() => switchTab('changelog')} className={`text-[10px] font-bold text-stone-500 hover:text-amber-500 transition-colors flex items-center gap-1 ${activeTab === 'changelog' ? 'text-amber-500' : ''}`}>
                                 v{CHANGELOG[0].version}
                             </button>
@@ -2164,7 +2170,7 @@ function BoekenApp() {
                     </div>
                 </nav>
 
-                <main className="flex-1 overflow-y-auto paper-grain p-4 md:p-10 pb-32 md:pb-16 relative z-0">
+                <main className="flex-1 overflow-y-auto bg-stone-100 p-4 md:p-10 pb-32 md:pb-16 relative z-0">
                     <div className="max-w-7xl mx-auto">
                         
                         {/* WAARSCHUWINGEN BANNER */}
@@ -2188,7 +2194,7 @@ function BoekenApp() {
                                         </div>
                                         <div className="flex flex-col flex-1 lg:flex-none">
                                             <p className="text-sm text-stone-500 font-semibold">Dagen op rij gelezen</p>
-                                            <p className="font-serif text-5xl md:text-8xl font-bold text-stone-800 leading-none tracking-tight mt-1">
+                                            <p className="text-5xl md:text-8xl font-bold text-stone-800 leading-none tracking-tight mt-1">
                                                 {currentStreak} 
                                                 <span className="text-base md:text-3xl text-stone-400 font-medium tracking-normal ml-1">dagen</span>
                                             </p>
@@ -2246,10 +2252,6 @@ function BoekenApp() {
                                                 <Move size={16} /> {isDragMode ? 'Slepen Klaar' : 'Slepen aanzetten'}
                                             </button>
                                         )}
-                                        <div className="flex bg-white border border-stone-200 rounded-xl p-0.5 shadow-sm" role="group" aria-label="Weergave">
-                                            <button onClick={() => setViewMode('kaften')} aria-pressed={viewMode === 'kaften'} className={`px-3 py-1.5 rounded-lg text-sm font-bold flex items-center gap-1.5 ${viewMode === 'kaften' ? 'bg-amber-500 text-white' : 'text-stone-500 hover:text-stone-800'}`} aria-label="Kaften"><BookOpen size={15}/> <span className="hidden sm:inline">Kaften</span></button>
-                                            <button onClick={() => setViewMode('kast')} aria-pressed={viewMode === 'kast'} className={`px-3 py-1.5 rounded-lg text-sm font-bold flex items-center gap-1.5 ${viewMode === 'kast' ? 'bg-amber-500 text-white' : 'text-stone-500 hover:text-stone-800'}`} aria-label="Kast"><Library size={15}/> <span className="hidden sm:inline">Kast</span></button>
-                                        </div>
                                         <button onClick={() => setIsWhatNextOpen(true)} className="hidden md:flex justify-center items-center gap-2 bg-white border border-stone-200 hover:border-stone-400 text-stone-700 px-4 py-2 rounded-xl font-bold transition-all shadow-sm text-sm"><Sparkles size={16} /> Wat nu?</button>
                                         <button onClick={() => openAddBookModal(true)} className="hidden md:flex justify-center items-center gap-2 bg-amber-500 hover:bg-amber-600 text-white px-4 py-2 rounded-xl font-bold transition-all shadow-md text-sm"><ScanBarcode size={16} /> Scan</button>
                                         <button onClick={() => openAddBookModal(false)} className="flex justify-center items-center gap-2 bg-stone-800 hover:bg-stone-900 text-white px-3 sm:px-4 py-2 rounded-xl font-bold transition-all shadow-md text-sm ml-auto sm:ml-0" aria-label="Boek toevoegen"><Plus size={16} /> <span className="hidden sm:inline">Boek</span></button>
@@ -2311,13 +2313,9 @@ function BoekenApp() {
                                                             <p className="text-stone-400 font-bold">{isDragMode ? 'Laat boek hier los!' : 'Geen boeken in dit schap.'}</p>
                                                         </div>
                                                     ) : (
-                                                        (viewMode === 'kast' && !isDragMode) ? (
-                                                            <BookcaseView books={shelfBooks} onSelect={(b) => openBook(b)} />
-                                                        ) : (
-                                                            <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8 gap-x-3 gap-y-5">
-                                                                <BookList books={shelfBooks} onSelect={(b) => openBook(b)} isDragMode={isDragMode} onDragStart={onDragStartBook} allLibraries={allLibraries} />
-                                                            </div>
-                                                        )
+                                                        <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8 gap-x-3 gap-y-5">
+                                                            <BookList books={shelfBooks} onSelect={(b) => openBook(b)} isDragMode={isDragMode} onDragStart={onDragStartBook} allLibraries={allLibraries} />
+                                                        </div>
                                                     )
                                                 )}
                                             </div>
@@ -2346,7 +2344,7 @@ function BoekenApp() {
                                                 </button>
                                                 <div className="flex-1 min-w-0 flex flex-col">
                                                     <button onClick={() => openBook(book)} className="text-left">
-                                                        <p className="font-serif font-bold text-stone-800 leading-tight line-clamp-2">{book.title}</p>
+                                                        <p className="font-bold text-stone-800 leading-tight line-clamp-2">{book.title}</p>
                                                         <p className="text-xs text-stone-500 truncate mt-0.5">{book.author}</p>
                                                     </button>
                                                     <div className="mt-auto">
@@ -2370,11 +2368,9 @@ function BoekenApp() {
                             processedBooks.length === 0 ? (
                                 <div className="text-center py-14 px-6 bg-white rounded-3xl border border-stone-200">
                                     <BrandMark size={56} />
-                                    <p className="font-serif text-xl font-bold text-stone-700 mt-4">{searchQuery ? 'Niets gevonden voor deze zoekopdracht.' : activeTab === 'wensenlijst' ? 'Je wensenlijst is nog leeg.' : activeTab === 'gelezen' ? 'Nog geen uitgelezen boeken.' : 'Je kast is nog leeg.'}</p>
+                                    <p className="text-xl font-bold text-stone-700 mt-4">{searchQuery ? 'Niets gevonden voor deze zoekopdracht.' : activeTab === 'wensenlijst' ? 'Je wensenlijst is nog leeg.' : activeTab === 'gelezen' ? 'Nog geen uitgelezen boeken.' : 'Je kast is nog leeg.'}</p>
                                     {!searchQuery && activeTab !== 'gelezen' && <button onClick={() => openAddBookModal(true)} className="mt-5 bg-amber-500 hover:bg-amber-600 text-white px-5 py-2.5 rounded-xl font-bold inline-flex items-center gap-2"><ScanBarcode size={18}/> Scan je eerste boek</button>}
                                 </div>
-                            ) : viewMode === 'kast' ? (
-                                <BookcaseView books={processedBooks} onSelect={(b) => openBook(b)} />
                             ) : (
                                 <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8 gap-x-3 gap-y-5">
                                     <BookList books={processedBooks} onSelect={(b) => openBook(b)} allLibraries={allLibraries} />
@@ -2794,7 +2790,7 @@ function BoekenApp() {
                             const StatCard = ({ icon, label, value, sub }) => (
                                 <div className="bg-white rounded-3xl p-5 shadow-sm border border-stone-200/60">
                                     <div className="flex items-center gap-2 text-stone-500 text-xs font-bold uppercase tracking-wider mb-2">{icon} {label}</div>
-                                    <p className="font-serif text-3xl sm:text-4xl font-bold text-stone-800 leading-none">{value}</p>
+                                    <p className="text-3xl sm:text-4xl font-bold text-stone-800 leading-none">{value}</p>
                                     {sub && <p className="text-xs text-stone-500 font-medium mt-2">{sub}</p>}
                                 </div>
                             );
@@ -2817,14 +2813,14 @@ function BoekenApp() {
                                     </div>
 
                                     {/* LEESDOEL */}
-                                    <div className="bg-amber-600 rounded-3xl p-5 sm:p-6 shadow-lg text-white relative overflow-hidden">
+                                    <div className="brand-tile rounded-3xl p-5 sm:p-6 shadow-lg text-white relative overflow-hidden">
                                         <div className="flex flex-col sm:flex-row justify-between gap-4">
                                             <div className="flex-1">
                                                 <p className="text-xs font-bold uppercase tracking-wider text-white/80 flex items-center gap-1"><Target size={14}/> Leesdoel {statsYear}</p>
-                                                <p className="font-serif text-4xl sm:text-5xl font-bold mt-1">{finishedYear.length}{goal > 0 && <span className="text-2xl text-white/80"> / {goal} boeken</span>}</p>
+                                                <p className="text-4xl sm:text-5xl font-bold mt-1">{finishedYear.length}{goal > 0 && <span className="text-2xl text-white/80"> / {goal} boeken</span>}</p>
                                                 {goal > 0 ? (
                                                     <>
-                                                        <div className="w-full bg-black/25 rounded-full h-3 mt-4 overflow-hidden"><div className="h-full bg-orange-300 rounded-full transition-all" style={{ width: `${goalPct}%` }}></div></div>
+                                                        <div className="w-full bg-black/20 rounded-full h-3 mt-4 overflow-hidden"><div className="h-full rounded-full transition-all" style={{ width: `${goalPct}%`, backgroundColor: '#FFFFFF' }}></div></div>
                                                         <p className="text-sm font-bold mt-2 text-white/90">
                                                             {finishedYear.length >= goal ? 'Doel gehaald! 🎉' : isCurrentYear ? (finishedYear.length >= expectedByNow ? `Je ligt op schema (${goalPct}%).` : `Je loopt ${expectedByNow - finishedYear.length} boek(en) achter op schema.`) : `${goalPct}% van je doel.`}
                                                         </p>
@@ -2920,7 +2916,7 @@ function BoekenApp() {
                                                         <div key={b.id} className="bg-white border border-stone-200 rounded-2xl p-4 flex gap-3 items-center">
                                                             <div className="medal-locked w-12 h-12 rounded-full flex items-center justify-center flex-shrink-0"><Icon size={20}/></div>
                                                             <div className="flex-1 min-w-0">
-                                                                <p className="font-serif font-bold text-stone-800 leading-tight">{b.name}</p>
+                                                                <p className="font-bold text-stone-800 leading-tight">{b.name}</p>
                                                                 <p className="text-xs text-stone-500 mb-1.5">{b.desc}</p>
                                                                 <div className="w-full bg-stone-200 rounded-full h-1.5"><div className="h-full bg-orange-500 rounded-full" style={{ width: `${Math.round(b.ratio * 100)}%` }}></div></div>
                                                                 <p className="text-[11px] font-bold text-stone-500 mt-1">{Math.min(b.value, b.target).toLocaleString('nl-BE')} / {b.target.toLocaleString('nl-BE')}</p>
@@ -2940,7 +2936,7 @@ function BoekenApp() {
                                                 return (
                                                     <div key={b.id} className={`rounded-2xl p-4 text-center border ${b.earned ? 'bg-white border-orange-300' : 'bg-stone-50 border-stone-200'}`}>
                                                         <div className={`${b.earned ? 'medal' : 'medal-locked'} w-16 h-16 rounded-full flex items-center justify-center mx-auto mb-3`}><Icon size={26}/></div>
-                                                        <p className={`font-serif font-bold leading-tight ${b.earned ? 'text-stone-800' : 'text-stone-500'}`}>{b.name}</p>
+                                                        <p className={`font-bold leading-tight ${b.earned ? 'text-stone-800' : 'text-stone-500'}`}>{b.name}</p>
                                                         <p className="text-xs text-stone-500 mt-1">{b.desc}</p>
                                                         {!b.earned && <p className="text-[11px] font-bold text-stone-400 mt-2">{Math.min(b.value, b.target).toLocaleString('nl-BE')} / {b.target.toLocaleString('nl-BE')}</p>}
                                                     </div>
@@ -3054,16 +3050,16 @@ function BoekenApp() {
             {isWhatNextOpen && <WhatNextModal books={myBooks.concat(impBooks)} shelves={shelves} onClose={() => setIsWhatNextOpen(false)} onOpenBook={openBook} />}
 
             {/* Mobiele tabbalk onderaan */}
-            <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 wood-panel bottom-bar border-t border-black/30 shadow-[0_-6px_18px_-8px_rgba(43,33,24,.5)]" aria-label="Hoofdmenu">
+            <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-stone-900 bottom-bar border-t border-white/5 shadow-[0_-8px_24px_-10px_rgba(0,0,0,.6)]" aria-label="Hoofdmenu">
                 <div className="grid grid-cols-5 items-end px-2 pt-1.5">
                     {[['alle', 'Boeken', BookOpen], ['schappen', 'Kast', Library]].map(([tab, label, Icon]) => (
-                        <button key={tab} onClick={() => switchTab(tab)} className={`flex flex-col items-center gap-0.5 py-1.5 text-[11px] font-semibold ${activeTab === tab ? 'text-orange-300' : 'text-orange-100/60'}`} aria-current={activeTab === tab ? 'page' : undefined}><Icon size={22}/>{label}</button>
+                        <button key={tab} onClick={() => switchTab(tab)} className={`flex flex-col items-center gap-0.5 py-1.5 text-[11px] font-semibold ${activeTab === tab ? 'text-amber-400' : 'text-stone-400'}`} aria-current={activeTab === tab ? 'page' : undefined}><Icon size={22}/>{label}</button>
                     ))}
                     <div className="flex justify-center">
-                        <button onClick={() => openAddBookModal(true)} className="scan-fab -mt-6 w-[60px] h-[60px] rounded-full flex items-center justify-center text-stone-900 border-4 border-stone-900" aria-label="Boek scannen"><ScanBarcode size={26}/></button>
+                        <button onClick={() => openAddBookModal(true)} className="scan-fab -mt-6 w-[60px] h-[60px] rounded-full flex items-center justify-center text-white border-4 border-stone-900" aria-label="Boek scannen"><ScanBarcode size={26}/></button>
                     </div>
-                    <button onClick={() => switchTab('kalender')} className={`flex flex-col items-center gap-0.5 py-1.5 text-[11px] font-semibold ${activeTab === 'kalender' ? 'text-orange-300' : 'text-orange-100/60'}`} aria-current={activeTab === 'kalender' ? 'page' : undefined}><CalendarDays size={22}/>Kalender</button>
-                    <button onClick={() => setIsMobileMenuOpen(true)} className={`flex flex-col items-center gap-0.5 py-1.5 text-[11px] font-semibold ${['alle', 'schappen', 'kalender'].includes(activeTab) ? 'text-orange-100/60' : 'text-orange-300'}`}><Menu size={22}/>Meer</button>
+                    <button onClick={() => switchTab('kalender')} className={`flex flex-col items-center gap-0.5 py-1.5 text-[11px] font-semibold ${activeTab === 'kalender' ? 'text-amber-400' : 'text-stone-400'}`} aria-current={activeTab === 'kalender' ? 'page' : undefined}><CalendarDays size={22}/>Kalender</button>
+                    <button onClick={() => setIsMobileMenuOpen(true)} className={`flex flex-col items-center gap-0.5 py-1.5 text-[11px] font-semibold ${['alle', 'schappen', 'kalender'].includes(activeTab) ? 'text-stone-400' : 'text-amber-400'}`}><Menu size={22}/>Meer</button>
                 </div>
             </nav>
 
@@ -3949,64 +3945,11 @@ function BoekenApp() {
 //  NIEUW DESIGN: merkteken, boekenkast, badges, suggesties, jaaroverzicht
 // =====================================================================
 
-// Merkteken: drie boekruggen (groen, ossenbloed, messing) die tegen elkaar leunen
+// Merkteken: amber → oranje tegel met bibliotheek-icoon (zoals het oorspronkelijke logo)
 function BrandMark({ size = 32 }) {
     return (
-        <svg width={size} height={size} viewBox="0 0 32 32" aria-hidden="true" className="flex-shrink-0">
-            <rect x="4" y="7" width="6" height="21" rx="1" fill="#3A5A45" />
-            <rect x="4" y="10" width="6" height="1.4" fill="#DDB872" />
-            <rect x="11" y="4" width="6.5" height="24" rx="1" fill="#7A2E2A" />
-            <rect x="11" y="7" width="6.5" height="1.4" fill="#DDB872" />
-            <rect x="11" y="23" width="6.5" height="1.4" fill="#DDB872" />
-            <rect x="19.5" y="6.5" width="6" height="22" rx="1" fill="#B8893B" transform="rotate(12 22.5 28)" />
-            <rect x="2" y="28" width="28" height="2.5" rx="1" fill="#8A6240" />
-        </svg>
-    );
-}
-
-const SPINE_COLORS = ['#7A2E2A', '#2F4A3A', '#2C3E5C', '#8F6A2C', '#5B3A55', '#4A3322', '#3E5A5E', '#9A5530', '#5C6B3A', '#6E2F44', '#1F3B4D', '#7D5A2A', '#3B4A2A', '#5A2E2E'];
-const hashStr = (s) => { let h = 0; for (const c of String(s || '')) h = (h * 31 + c.charCodeAt(0)) | 0; return Math.abs(h); };
-const authorInitials = (author) => {
-    if (!author || /^onbekend/i.test(author)) return '';
-    const parts = author.split(',')[0].trim().split(/\s+/);
-    return (parts.length > 1 ? parts[0][0] + parts[parts.length - 1][0] : parts[0].slice(0, 2)).toUpperCase();
-};
-
-// Boeken als ruggen op houten planken
-function BookcaseView({ books, onSelect }) {
-    if (!books || books.length === 0) return null;
-    return (
-        <div className="bookcase">
-            <div className="bookcase-row">
-                {books.map(book => {
-                    const h = hashStr(book.id || book.title);
-                    const pages = parseInt(book.totalPages) || 260;
-                    const width = Math.max(28, Math.min(56, Math.round(20 + (book.format === 'audio' ? pages / 2 : pages) / 16)));
-                    const height = 148 + (h % 46);
-                    const color = SPINE_COLORS[h % SPINE_COLORS.length];
-                    const progress = book.totalPages > 0 ? Math.min(100, Math.round((book.pagesRead / book.totalPages) * 100)) : 0;
-                    const open = () => onSelect(book);
-                    return (
-                        <div key={book.id} className="spine-slot">
-                            <div
-                                role="button" tabIndex={0}
-                                onClick={open}
-                                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } }}
-                                className="spine"
-                                style={{ width, height, backgroundColor: color }}
-                                title={`${book.title}${book.author ? ' door ' + book.author : ''}`}
-                                aria-label={`${book.title}, ${progress}% gelezen`}
-                            >
-                                <span className="spine-band"></span>
-                                <span className="spine-title" style={{ fontSize: width < 30 ? 10 : 12 }}>{book.title}</span>
-                                <span className="spine-initials">{authorInitials(book.author)}</span>
-                                {book.shelfId === 'wishlist' && <Star size={10} className="absolute top-1 text-orange-300" fill="currentColor" strokeWidth={0} />}
-                                {progress > 0 && progress < 100 && <span className="spine-progress"><span style={{ width: `${progress}%` }}></span></span>}
-                            </div>
-                        </div>
-                    );
-                })}
-            </div>
+        <div className="brand-tile rounded-xl flex items-center justify-center flex-shrink-0" style={{ width: size, height: size }} aria-hidden="true">
+            <Library className="text-white" size={Math.round(size * 0.58)} strokeWidth={2.2} />
         </div>
     );
 }
@@ -4135,7 +4078,7 @@ function WhatNextModal({ books, shelves, onClose, onOpenBook }) {
                                 {pick.cover ? <img src={pick.cover} alt="" className="absolute inset-0 w-full h-full object-cover" /> : <Book className="text-stone-400" size={28} />}
                             </div>
                             <div className="flex-1 min-w-0">
-                                <p className="font-serif text-xl font-bold text-stone-800 leading-tight">{pick.title}</p>
+                                <p className="text-xl font-bold text-stone-800 leading-tight">{pick.title}</p>
                                 <p className="text-sm text-stone-500 mt-1">{pick.author}</p>
                                 <p className="text-xs text-stone-500 mt-2">{[shelfName(pick), pick.totalPages ? `${pick.totalPages} ${pick.format === 'audio' ? 'min.' : "pagina's"}` : null].filter(Boolean).join(', ')}</p>
                                 <div className="flex flex-wrap gap-2 mt-4">
@@ -4170,65 +4113,71 @@ function WhatNextModal({ books, shelves, onClose, onOpenBook }) {
 
 // ---------- Jaaroverzicht als afbeelding (om te delen) ----------
 const makeYearImage = async ({ year, name, finished, pages, days, longest, topAuthor, avgRating }) => {
-    try { await Promise.all([document.fonts.load('700 80px Literata'), document.fonts.load('italic 400 30px Literata'), document.fonts.load('600 30px Figtree')]); } catch (e) {}
+    try { await Promise.all([document.fonts.load('800 80px Manrope'), document.fonts.load('600 30px Manrope')]); } catch (e) {}
     const W = 1080, H = 1350, M = 90;
     const c = document.createElement('canvas'); c.width = W; c.height = H;
     const x = c.getContext('2d');
-    const serif = (w, s, it = '') => `${it} ${w} ${s}px Literata, Georgia, serif`;
-    const sans = (w, s) => `${w} ${s}px Figtree, system-ui, sans-serif`;
+    const font = (w, s) => `${w} ${s}px Manrope, system-ui, sans-serif`;
     const fit = (text, maxW) => { let t = String(text); if (x.measureText(t).width <= maxW) return t; while (t.length > 1 && x.measureText(t + '…').width > maxW) t = t.slice(0, -1); return t + '…'; };
+    const accent = (x0, y0, x1, y1) => { const g = x.createLinearGradient(x0, y0, x1, y1); g.addColorStop(0, '#FBBF24'); g.addColorStop(1, '#F97316'); return g; };
+    const roundRect = (rx, ry, rw, rh, r) => { x.beginPath(); x.moveTo(rx + r, ry); x.arcTo(rx + rw, ry, rx + rw, ry + rh, r); x.arcTo(rx + rw, ry + rh, rx, ry + rh, r); x.arcTo(rx, ry + rh, rx, ry, r); x.arcTo(rx, ry, rx + rw, ry, r); x.closePath(); };
 
-    x.fillStyle = '#EFE6D2'; x.fillRect(0, 0, W, H);
-    x.fillStyle = 'rgba(91,66,38,0.05)';
-    for (let i = 0; i < 2500; i++) x.fillRect(Math.random() * W, Math.random() * H, 1.5, 1.5);
+    x.fillStyle = '#111216'; x.fillRect(0, 0, W, H);
+    const glow = x.createRadialGradient(W - 120, 140, 10, W - 120, 140, 520);
+    glow.addColorStop(0, 'rgba(249,115,22,0.22)'); glow.addColorStop(1, 'rgba(249,115,22,0)');
+    x.fillStyle = glow; x.fillRect(0, 0, W, H);
 
-    // Houten band bovenaan
-    x.fillStyle = '#3B2A1C'; x.fillRect(0, 0, W, 120);
-    x.fillStyle = '#DDB872'; x.font = serif(700, 40); x.fillText('BoekenPlank', M, 76);
+    // Logo
+    x.fillStyle = accent(M, 70, M + 56, 126); roundRect(M, 70, 56, 56, 14); x.fill();
+    x.strokeStyle = '#FFFFFF'; x.lineWidth = 4; x.lineCap = 'round'; x.beginPath();
+    [16, 25, 34].forEach(dx => { x.moveTo(M + dx, 86); x.lineTo(M + dx, 110); });
+    x.moveTo(M + 40, 86); x.lineTo(M + 46, 110); x.stroke();
+    x.fillStyle = '#FFFFFF'; x.font = font(800, 34); x.fillText('Boeken', M + 76, 110);
+    const bw = x.measureText('Boeken').width; x.fillStyle = '#F59E0B'; x.fillText('Plank', M + 76 + bw, 110);
 
-    x.fillStyle = '#2B2118'; x.font = serif(700, 74); x.fillText(`Mijn leesjaar ${year}`, M, 250);
-    if (name) { x.fillStyle = '#5F5040'; x.font = serif(400, 32, 'italic'); x.fillText(name, M, 302); }
+    x.fillStyle = '#F3F3F4'; x.font = font(800, 72); x.fillText(`Mijn leesjaar ${year}`, M, 260);
+    if (name) { x.fillStyle = '#9EA1A9'; x.font = font(600, 30); x.fillText(name, M, 308); }
 
-    x.fillStyle = '#3A5A45'; x.font = serif(700, 230); x.fillText(String(finished.length), M - 8, 540);
+    x.fillStyle = accent(M, 360, M + 300, 540); x.font = font(800, 230); x.fillText(String(finished.length), M - 6, 545);
     const numW = x.measureText(String(finished.length)).width;
-    x.fillStyle = '#2B2118'; x.font = sans(600, 36); x.fillText(finished.length === 1 ? 'boek uitgelezen' : 'boeken uitgelezen', M + numW + 24, 520);
+    x.fillStyle = '#F3F3F4'; x.font = font(700, 36); x.fillText(finished.length === 1 ? 'boek uitgelezen' : 'boeken uitgelezen', M + numW + 24, 525);
 
     const stats = [[pages.toLocaleString('nl-BE'), "pagina's"], [String(days), 'leesdagen'], [String(longest), 'dagen op rij']];
     stats.forEach(([v, l], i) => {
         const sx = M + i * 310;
-        x.fillStyle = '#2B2118'; x.font = serif(700, 62); x.fillText(v, sx, 660);
-        x.fillStyle = '#5F5040'; x.font = sans(500, 26); x.fillText(l, sx, 700);
+        x.fillStyle = '#1A1C21'; roundRect(sx, 600, 280, 120, 20); x.fill();
+        x.fillStyle = '#F3F3F4'; x.font = font(800, 52); x.fillText(v, sx + 24, 668);
+        x.fillStyle = '#9EA1A9'; x.font = font(600, 24); x.fillText(l, sx + 24, 702);
     });
-    x.fillStyle = '#B8893B'; x.fillRect(M, 745, W - 2 * M, 3);
 
-    let y = 810;
-    x.fillStyle = '#2B2118'; x.font = serif(700, 34); x.fillText('Uitgelezen', M, y);
-    const extra = [topAuthor ? `Meest gelezen: ${topAuthor}` : null, avgRating ? `Gemiddelde score ${avgRating.toFixed(1)}/5` : null].filter(Boolean).join('   ');
-    if (extra) { x.fillStyle = '#5F5040'; x.font = sans(500, 22); x.textAlign = 'right'; x.fillText(fit(extra, 560), W - M, y); x.textAlign = 'left'; }
-    y += 52;
-    // Plank met ruggen onderaan; de lijst stopt ruim erboven
-    const plankY = H - 70;
-    const maxItems = Math.max(1, Math.floor((plankY - 150 - y) / 66));
+    let y = 800;
+    x.fillStyle = '#F3F3F4'; x.font = font(800, 32); x.fillText('Uitgelezen', M, y);
+    const extra = [topAuthor ? `Meest gelezen: ${topAuthor}` : null, avgRating ? `Gem. score ${avgRating.toFixed(1)}/5` : null].filter(Boolean).join('   ');
+    if (extra) { x.fillStyle = '#9EA1A9'; x.font = font(600, 22); x.textAlign = 'right'; x.fillText(fit(extra, 560), W - M, y); x.textAlign = 'left'; }
+    y += 50;
+
+    // Staafjes per maand onderaan
+    const chartTop = H - 200, chartH = 100;
+    const maxItems = Math.max(1, Math.floor((chartTop - 50 - y) / 72));
     const shown = finished.length > maxItems ? maxItems - 1 : finished.length;
     finished.slice(0, shown).forEach(b => {
-        x.fillStyle = '#2B2118'; x.font = serif(600, 30); x.fillText(fit(b.title, W - 2 * M), M, y);
-        if (b.author) { x.fillStyle = '#7F6D58'; x.font = sans(500, 21); x.fillText(fit(b.author, W - 2 * M), M, y + 28); }
-        y += 66;
+        x.fillStyle = '#F3F3F4'; x.font = font(700, 28); x.fillText(fit(b.title, W - 2 * M), M, y);
+        if (b.author) { x.fillStyle = '#9EA1A9'; x.font = font(500, 21); x.fillText(fit(b.author, W - 2 * M), M, y + 28); }
+        y += 72;
     });
-    if (finished.length > shown) { x.fillStyle = '#5F5040'; x.font = serif(400, 26, 'italic'); x.fillText(`en nog ${finished.length - shown} andere`, M, y); }
+    if (finished.length > shown) { x.fillStyle = '#9EA1A9'; x.font = font(600, 24); x.fillText(`en nog ${finished.length - shown} andere`, M, y); }
 
-    let bx = M;
-    const spines = finished.length ? finished : [{ title: 'a' }, { title: 'b' }, { title: 'c' }];
-    for (let i = 0; bx < W - M - 20 && i < 60; i++) {
-        const b = spines[i % spines.length];
-        const h = hashStr((b.id || b.title) + i);
-        const w = 18 + (h % 16), ht = 70 + (h % 40);
-        x.fillStyle = SPINE_COLORS[h % SPINE_COLORS.length]; x.fillRect(bx, plankY - ht, w, ht);
-        x.fillStyle = 'rgba(221,184,114,.7)'; x.fillRect(bx + 3, plankY - ht + 10, w - 6, 2);
-        bx += w + 3;
-    }
-    x.fillStyle = '#6B4A2E'; x.fillRect(M - 20, plankY, W - 2 * M + 40, 16);
-    x.fillStyle = '#4A3322'; x.fillRect(M - 20, plankY + 16, W - 2 * M + 40, 6);
+    const perMonth = Array.from({ length: 12 }, (_, m) => finished.filter(b => b._fd && b._fd.getMonth() === m).length);
+    const maxM = Math.max(1, ...perMonth);
+    const months = ['J', 'F', 'M', 'A', 'M', 'J', 'J', 'A', 'S', 'O', 'N', 'D'];
+    const slot = (W - 2 * M) / 12;
+    perMonth.forEach((n, m) => {
+        const bx = M + m * slot + 8, bwid = slot - 16;
+        const bh = n > 0 ? Math.max(10, (n / maxM) * chartH) : 6;
+        x.fillStyle = n > 0 ? accent(bx, chartTop + chartH - bh, bx, chartTop + chartH) : '#23262C';
+        roundRect(bx, chartTop + chartH - bh, bwid, bh, 6); x.fill();
+        x.fillStyle = '#6E717A'; x.font = font(700, 20); x.textAlign = 'center'; x.fillText(months[m], bx + bwid / 2, chartTop + chartH + 34); x.textAlign = 'left';
+    });
 
     return new Promise(resolve => c.toBlob(resolve, 'image/png'));
 };
