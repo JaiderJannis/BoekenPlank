@@ -1,9 +1,17 @@
-    <style>
-        /* Voorkom scrollbar flashing en optimaliseer voor mobiel */
-        body { margin: 0; font-family: 'Inter', sans-serif; -webkit-tap-highlight-color: transparent; }
-        .hide-scrollbar::-webkit-scrollbar { display: none; }
-        .hide-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
-        
-        /* Scanner video fix */
-        #reader video { border-radius: 1rem; object-fit: cover; }
-    </style>
+/* Voorkom scrollbar flashing en optimaliseer voor mobiel */
+body { margin: 0; font-family: 'Inter', system-ui, -apple-system, sans-serif; -webkit-tap-highlight-color: transparent; }
+.hide-scrollbar::-webkit-scrollbar { display: none; }
+.hide-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+/* Scanner video */
+#isbn-reader { width: 100%; }
+#isbn-reader video { border-radius: 1rem; object-fit: cover; width: 100% !important; }
+#isbn-reader img[alt="Info icon"], #isbn-reader__dashboard_section_csr span { display: none !important; }
+
+/* Kleine animaties die in de app gebruikt worden */
+@keyframes fade-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+.animate-fade-in { animation: fade-in .25s ease-out both; }
+@keyframes pulse-slow { 0%, 100% { opacity: 1; } 50% { opacity: .75; } }
+.animate-pulse-slow { animation: pulse-slow 2s ease-in-out infinite; }
+@keyframes scan-line { 0% { top: 10%; } 50% { top: 85%; } 100% { top: 10%; } }
+.scan-line { position: absolute; left: 8%; right: 8%; height: 2px; background: #f59e0b; box-shadow: 0 0 12px #f59e0b; animation: scan-line 2.2s ease-in-out infinite; }
