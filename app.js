@@ -43,6 +43,42 @@ const getTodayString = () => toDateString(new Date());
 
 const APP_ICON = 'apple-touch-icon.png';
 
+// ---------- GOOGLE BOOKS ----------
+// FIX: zonder sleutel deelt iedereen ter wereld één kleine limiet bij Google Books,
+// waardoor je na 1-2 scans al "overbelast" (HTTP 429) kreeg.
+// Met de API-sleutel van het eigen Firebase-project krijgt BoekenPlank een eigen limiet
+// (standaard 1.000 opzoekingen per dag). Daarvoor moet de "Books API" aanstaan in Google Cloud.
+// Werkt de sleutel (nog) niet, dan valt de app automatisch terug op zonder sleutel.
+const GOOGLE_BOOKS_KEY = firebaseConfig.apiKey;
+let googleKeyUsable = true;
+const googleCache = new Map();
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+const googleBooks = async (query, maxResults = 3) => {
+    const base = `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(query)}&maxResults=${maxResults}&printType=books`;
+    if (googleCache.has(base)) return googleCache.get(base);
+    const attempt = async (withKey) => {
+        try { return await fetch(base + (withKey && GOOGLE_BOOKS_KEY ? `&key=${GOOGLE_BOOKS_KEY}` : '')); }
+        catch (e) { return null; }
+    };
+    let res = await attempt(googleKeyUsable);
+    if (res && googleKeyUsable && (res.status === 400 || res.status === 403)) {
+        // Sleutel niet geldig voor de Books API (API niet aangezet of sleutel beperkt)
+        console.warn('BoekenPlank: Books API staat niet aan voor deze sleutel. Zet hem aan in Google Cloud voor een eigen limiet.');
+        googleKeyUsable = false;
+        res = await attempt(false);
+    }
+    if (res && res.status === 429) { await sleep(1500); res = await attempt(googleKeyUsable); }
+    if (!res) return null;
+    if (res.status === 429) return { rateLimited: true };
+    if (!res.ok) return null;
+    try {
+        const data = await res.json();
+        googleCache.set(base, data);
+        return data;
+    } catch (e) { return null; }
+};
+
 // ---------- ISBN HULPFUNCTIES ----------
 const cleanIsbn = (raw) => String(raw || '').toUpperCase().replace(/[^0-9X]/g, '');
 const isValidIsbn13 = (s) => /^97[89]\d{10}$/.test(s) && s.split('').reduce((sum, d, i) => sum + parseInt(d) * (i % 2 ? 3 : 1), 0) % 10 === 0;
@@ -99,16 +135,13 @@ const lookupIsbn = async (isbn) => {
     const coverCandidates = [];
     const isbn10 = isbn13to10(isbn);
 
-    const googleLookup = async () => {
-        // Eerst als ISBN-veld, daarna als gewone zoekterm (soms staat het ISBN alleen zo geïndexeerd)
-        const queries = [`isbn:${isbn}`, isbn10 ? `isbn:${isbn10}` : null, isbn].filter(Boolean);
-        for (const q of queries) {
-            const data = await fetchJson(`https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(q)}&maxResults=3`);
-            if (data && data.rateLimited) { result.rateLimited = true; return null; }
-            const item = (data?.items || []).find(it => (it.volumeInfo?.industryIdentifiers || []).some(id => cleanIsbn(id.identifier) === isbn || cleanIsbn(id.identifier) === isbn10)) || (q.startsWith('isbn:') ? data?.items?.[0] : null);
-            if (item) return item.volumeInfo;
-        }
-        return null;
+    const matchesIsbn = (it) => (it.volumeInfo?.industryIdentifiers || []).some(id => cleanIsbn(id.identifier) === isbn || cleanIsbn(id.identifier) === isbn10);
+    const googleQuery = async (q, mustMatch) => {
+        const data = await googleBooks(q, 3);
+        if (data && data.rateLimited) { result.rateLimited = true; return null; }
+        const items = data?.items || [];
+        const item = items.find(matchesIsbn) || (mustMatch ? null : items[0]);
+        return item ? item.volumeInfo : null;
     };
     const openLibraryLookup = async () => {
         const keys = [isbn, isbn10].filter(Boolean).map(k => `ISBN:${k}`).join(',');
@@ -116,7 +149,11 @@ const lookupIsbn = async (isbn) => {
         return data ? (data[`ISBN:${isbn}`] || (isbn10 && data[`ISBN:${isbn10}`]) || null) : null;
     };
 
-    const [v, ol] = await Promise.all([googleLookup(), openLibraryLookup()]);
+    // Eerst één verzoek per bron, tegelijk
+    let [v, ol] = await Promise.all([googleQuery(`isbn:${isbn}`, false), openLibraryLookup()]);
+    // Alleen als niemand het boek kent: nog twee extra pogingen bij Google
+    if (!v && !ol && !result.rateLimited && isbn10) v = await googleQuery(`isbn:${isbn10}`, false);
+    if (!v && !ol && !result.rateLimited) v = await googleQuery(isbn, true);
 
     if (v) {
         result.found = true;
@@ -141,21 +178,18 @@ const lookupIsbn = async (isbn) => {
         if (await checkImage(url)) { result.cover = url; break; }
     }
     // Wel gegevens maar geen kaft: zoek een kaft op titel + auteur
-    if (!result.cover && result.title) result.cover = await lookupCoverByTitle(result.title, result.author);
+    if (!result.cover && result.title) result.cover = await lookupCoverByTitle(result.title, result.author, { skipGoogle: result.rateLimited });
     return result;
 };
 
 // Zoekt een kaft op basis van titel + auteur (voor boeken zonder ISBN)
-const lookupCoverByTitle = async (title, author) => {
+const lookupCoverByTitle = async (title, author, { skipGoogle = false } = {}) => {
     const candidates = [];
-    try {
+    if (!skipGoogle) {
         const q = `intitle:${title}${author && author !== 'Onbekend' && author !== 'Onbekende Auteur' ? ` inauthor:${author}` : ''}`;
-        const res = await fetch(`https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(q)}&maxResults=3`);
-        if (res.ok) {
-            const data = await res.json();
-            (data.items || []).forEach(it => { if (it.volumeInfo?.imageLinks) candidates.push(bestGoogleCover(it.volumeInfo.imageLinks)); });
-        }
-    } catch (e) {}
+        const data = await googleBooks(q, 3);
+        (data?.items || []).forEach(it => { if (it.volumeInfo?.imageLinks) candidates.push(bestGoogleCover(it.volumeInfo.imageLinks)); });
+    }
     try {
         const res = await fetch(`https://openlibrary.org/search.json?title=${encodeURIComponent(title)}${author ? `&author=${encodeURIComponent(author)}` : ''}&limit=3&fields=cover_i`);
         if (res.ok) {
@@ -481,6 +515,10 @@ const SHELF_COLORS = [
 ];
 
 const CHANGELOG = [
+    { version: "12.1.2", date: "December 2026", changes: [
+        "Fix: na 1-2 scans meldde Google Books al 'overbelast'. BoekenPlank gebruikt nu een eigen sleutel met een eigen limiet, doet maximaal één opzoeking per scan en onthoudt eerdere resultaten.",
+        "Fix: titelsuggesties van Open Library werkten niet (verkeerd adres)."
+    ] },
     { version: "12.1.1", date: "December 2026", changes: [
         "Boek opzoeken na het scannen is sneller (beide bronnen tegelijk) en vindt meer boeken: ook via ISBN-10 en als gewone zoekterm.",
         "Geen kaft bij het ISBN? Dan wordt er gezocht op titel en auteur.",
@@ -1107,11 +1145,10 @@ function BoekenApp() {
         
         let combinedResults = [];
         try {
-            const res = await fetch(`https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(query)}&maxResults=5`);
-            if (res.status === 429) {
+            const data = await googleBooks(query, 5);
+            if (data && data.rateLimited) {
                 setApiLimitError(true);
-            } else if(res.ok) {
-                const data = await res.json();
+            } else if (data) {
                 if (data.items) {
                     const gbResults = data.items.map(item => ({ id: item.id, title: item.volumeInfo.title, author: item.volumeInfo.authors ? item.volumeInfo.authors[0] : null, totalPages: item.volumeInfo.pageCount, cover: item.volumeInfo.imageLinks?.thumbnail?.replace('http:', 'https:') }));
                     combinedResults = [...combinedResults, ...gbResults];
@@ -1120,7 +1157,7 @@ function BoekenApp() {
         } catch(err) {}
         
         try {
-            const res = await fetch(`https://search.openlibrary.org/search.json?q=${encodeURIComponent(query)}&limit=4`);
+            const res = await fetch(`https://openlibrary.org/search.json?q=${encodeURIComponent(query)}&limit=4&fields=key,title,author_name,number_of_pages_median,cover_i`);
             if(res.ok) {
                 const data = await res.json();
                 if (data.docs) {
@@ -1236,7 +1273,7 @@ function BoekenApp() {
             tags: p.tags || info.tags,
         }));
         setIsLookingUpIsbn(false);
-        if (!info.found && info.rateLimited) showToast('Google Books is even overbelast. Probeer over een minuutje opnieuw, of vul het boek zelf aan.', 'error');
+        if (!info.found && info.rateLimited) showToast('Google Books weigert even nieuwe opzoekingen. Het ISBN is ingevuld; vul titel en auteur zelf aan of probeer straks opnieuw.', 'error');
         else if (!info.found) showToast(`ISBN ${isbn} staat niet in Google Books of Open Library. Vul titel en auteur zelf in.`, 'info');
         else if (!info.cover) showToast(`"${info.title}" gevonden, maar zonder kaft. Maak eventueel een foto.`, 'info');
         else showToast(`"${info.title}" gevonden!`);
@@ -1330,7 +1367,7 @@ function BoekenApp() {
                 }
             } catch (e) { console.warn('Kaft zoeken mislukt voor', b.title, e); }
             setCoverFetch({ running: true, current: i + 1, total: targets.length, found });
-            await new Promise(r => setTimeout(r, 350)); // niet te snel, anders blokkeert de API
+            await sleep(1000); // niet te snel, anders blokkeert de API
         }
         setCoverFetch({ running: false, current: 0, total: 0, found: 0 });
         showToast(`Klaar! ${found} van de ${targets.length} kaften gevonden.`, found > 0 ? 'success' : 'info');
