@@ -165,10 +165,6 @@ h2 { text-wrap: balance; }
     box-shadow: inset 0 0 0 2px #CDBB98;
 }
 
-/* Scanner video */
-#isbn-reader { width: 100%; }
-#isbn-reader video { border-radius: 0.85rem; object-fit: cover; width: 100% !important; }
-#isbn-reader img[alt="Info icon"], #isbn-reader__dashboard_section_csr span { display: none !important; }
 
 .hide-scrollbar::-webkit-scrollbar { display: none; }
 .hide-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }

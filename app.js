@@ -195,67 +195,163 @@ const progressFields = (book, newPages) => {
 };
 
 // ---------- ISBN SCANNER ----------
+// Eigen scanner op het volle camerabeeld.
+// FIX: html5-qrcode verkleinde het beeld eerst tot ~280px breed (de grootte van het kader op het scherm);
+// daardoor liepen de dunne streepjes van een ISBN-barcode in elkaar over en werd er bijna nooit iets herkend.
+// Nu: de ingebouwde BarcodeDetector van de telefoon (Android/Chrome), anders ZXing op volle resolutie (iPhone).
+const BARCODE_FORMATS_NATIVE = ['ean_13', 'ean_8', 'upc_a', 'upc_e'];
+
+const createZxingEngine = () => {
+    const Z = window.ZXing;
+    if (!Z) return null;
+    const hints = new Map();
+    hints.set(Z.DecodeHintType.POSSIBLE_FORMATS, [Z.BarcodeFormat.EAN_13, Z.BarcodeFormat.EAN_8, Z.BarcodeFormat.UPC_A, Z.BarcodeFormat.UPC_E]);
+    hints.set(Z.DecodeHintType.TRY_HARDER, true);
+    const reader = new Z.MultiFormatReader();
+    reader.setHints(hints);
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    return async (video) => {
+        const vw = video.videoWidth, vh = video.videoHeight;
+        // Middenstrook van het beeld op (bijna) volle resolutie
+        const cw = Math.round(vw * 0.9);
+        const ch = Math.round(Math.min(vh * 0.45, vw * 0.6));
+        const scale = Math.min(1, 1600 / cw);
+        canvas.width = Math.round(cw * scale);
+        canvas.height = Math.round(ch * scale);
+        ctx.drawImage(video, (vw - cw) / 2, (vh - ch) / 2, cw, ch, 0, 0, canvas.width, canvas.height);
+        try {
+            const bitmap = new Z.BinaryBitmap(new Z.HybridBinarizer(new Z.HTMLCanvasElementLuminanceSource(canvas)));
+            return [reader.decodeWithState(bitmap).getText()];
+        } catch (e) {
+            return [];
+        } finally {
+            reader.reset();
+        }
+    };
+};
+
+const createBarcodeEngine = async () => {
+    const zxing = createZxingEngine();
+    let native = null;
+    if ('BarcodeDetector' in window) {
+        try {
+            const supported = await window.BarcodeDetector.getSupportedFormats();
+            const formats = BARCODE_FORMATS_NATIVE.filter(f => supported.includes(f));
+            if (formats.includes('ean_13')) {
+                const detector = new window.BarcodeDetector({ formats });
+                native = async (video) => (await detector.detect(video)).map(c => c.rawValue);
+            }
+        } catch (e) { console.warn('BarcodeDetector niet bruikbaar', e); }
+    }
+    if (!native && !zxing) return null;
+    if (!native) return { name: 'zxing', detect: zxing };
+    if (!zxing) return { name: 'native', detect: native };
+    // Beide beschikbaar: de ingebouwde lezer elke keer, ZXing om de 4 beurten als reserve
+    let n = 0;
+    return {
+        name: 'native',
+        detect: async (video) => {
+            const found = await native(video).catch(() => []);
+            if (found.length || (n++ % 4) !== 0) return found;
+            return zxing(video);
+        },
+    };
+};
+
 function IsbnScanner({ onDetected, onClose }) {
     const [error, setError] = useState('');
-    const [hint, setHint] = useState('Richt de camera op de streepjescode achterop het boek.');
+    const [hint, setHint] = useState('Houd de streepjescode achterop het boek in het kader, ongeveer 15 cm van de camera.');
     const [manualIsbn, setManualIsbn] = useState('');
     const [torchOn, setTorchOn] = useState(false);
     const [torchAvailable, setTorchAvailable] = useState(false);
+    const [starting, setStarting] = useState(true);
+    const videoRef = useRef(null);
+    const trackRef = useRef(null);
     const handledRef = useRef(false);
-    const scannerRef = useRef(null);
 
     useEffect(() => {
-        const Lib = window.Html5Qrcode;
-        if (!Lib) { setError('De scanner kon niet geladen worden. Controleer je internetverbinding of typ het ISBN hieronder.'); return; }
-        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-            setError('Je browser geeft geen toegang tot de camera. Open de app via https of typ het ISBN hieronder.');
-            return;
-        }
-        const F = window.Html5QrcodeSupportedFormats;
-        const scanner = new Lib('isbn-reader', {
-            verbose: false,
-            formatsToSupport: F ? [F.EAN_13, F.EAN_8, F.UPC_A, F.UPC_E] : undefined,
-            experimentalFeatures: { useBarCodeDetectorIfSupported: true },
-        });
-        scannerRef.current = scanner;
+        let stopped = false;
+        let stream = null;
+        let timer = null;
 
-        const startPromise = scanner.start(
-            { facingMode: 'environment' },
-            {
-                fps: 12,
-                qrbox: (w, h) => ({ width: Math.max(120, Math.floor(w * 0.85)), height: Math.max(60, Math.floor(Math.min(h * 0.45, w * 0.4))) }),
-                disableFlip: true,
-            },
-            (decodedText) => {
-                if (handledRef.current) return;
-                const isbn = normalizeIsbn(decodedText);
-                if (!isbn) { setHint(`Code ${decodedText} is geen ISBN. Zoek de barcode die met 978 of 979 begint.`); return; }
-                handledRef.current = true;
-                if (navigator.vibrate) navigator.vibrate(120);
-                onDetected(isbn);
-            },
-            () => {}
-        ).then(() => {
+        const finish = (isbn) => {
+            if (handledRef.current) return;
+            handledRef.current = true;
+            if (navigator.vibrate) navigator.vibrate(120);
+            onDetected(isbn);
+        };
+
+        const run = async () => {
+            if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+                setError('Je browser geeft geen toegang tot de camera. Open de app via https, of typ het ISBN hieronder.');
+                setStarting(false);
+                return;
+            }
+            const engine = await createBarcodeEngine();
+            if (!engine) {
+                setError('De scanner kon niet geladen worden. Controleer je internetverbinding, of typ het ISBN hieronder.');
+                setStarting(false);
+                return;
+            }
             try {
-                const caps = scanner.getRunningTrackCapabilities();
-                if (caps && caps.torch) setTorchAvailable(true);
+                stream = await navigator.mediaDevices.getUserMedia({
+                    audio: false,
+                    video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+                });
+            } catch (err) {
+                console.warn(err);
+                const msg = String((err && (err.name || err.message)) || err);
+                if (/NotAllowed|Permission|Security/i.test(msg)) setError('Geen toegang tot de camera. Sta cameratoegang toe voor deze site in je browserinstellingen, of typ het ISBN hieronder.');
+                else if (/NotFound|Overconstrained/i.test(msg)) setError('Geen camera gevonden op dit toestel. Typ het ISBN hieronder.');
+                else if (/NotReadable|TrackStart/i.test(msg)) setError('De camera wordt al door een andere app gebruikt. Sluit die app en probeer opnieuw.');
+                else setError('De camera kon niet gestart worden. Typ het ISBN hieronder.');
+                setStarting(false);
+                return;
+            }
+            if (stopped) { stream.getTracks().forEach(t => t.stop()); return; }
+
+            const video = videoRef.current;
+            video.srcObject = stream;
+            try { await video.play(); } catch (e) {}
+            setStarting(false);
+
+            const track = stream.getVideoTracks()[0];
+            trackRef.current = track;
+            try {
+                const caps = track.getCapabilities ? track.getCapabilities() : {};
+                if (caps.torch) setTorchAvailable(true);
+                if (caps.focusMode && caps.focusMode.includes('continuous')) await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] });
             } catch (e) {}
-        }).catch((err) => {
-            console.warn(err);
-            const msg = String(err && (err.name || err.message || err));
-            if (/NotAllowed|Permission/i.test(msg)) setError('Geen toegang tot de camera. Sta cameratoegang toe in je browserinstellingen, of typ het ISBN hieronder.');
-            else if (/NotFound|Overconstrained/i.test(msg)) setError('Geen camera gevonden op dit toestel. Typ het ISBN hieronder.');
-            else setError('De camera kon niet gestart worden. Typ het ISBN hieronder.');
-        });
+
+            let lastWrong = '';
+            const tick = async () => {
+                if (stopped || handledRef.current) return;
+                if (video.readyState >= 2 && video.videoWidth > 0) {
+                    let codes = [];
+                    try { codes = await engine.detect(video); } catch (e) {}
+                    for (const code of codes) {
+                        const isbn = normalizeIsbn(code);
+                        if (isbn) { finish(isbn); return; }
+                        if (code && code !== lastWrong) { lastWrong = code; setHint(`Code ${code} is geen ISBN. Zoek de barcode die met 978 of 979 begint.`); }
+                    }
+                }
+                timer = setTimeout(tick, engine.name === 'native' ? 100 : 150);
+            };
+            tick();
+        };
+        run();
 
         return () => {
-            startPromise.then(() => scanner.stop()).then(() => scanner.clear()).catch(() => {});
+            stopped = true;
+            clearTimeout(timer);
+            if (stream) stream.getTracks().forEach(t => t.stop());
         };
     }, []);
 
     const toggleTorch = async () => {
         try {
-            await scannerRef.current.applyVideoConstraints({ advanced: [{ torch: !torchOn }] });
+            await trackRef.current.applyConstraints({ advanced: [{ torch: !torchOn }] });
             setTorchOn(!torchOn);
         } catch (e) { setTorchAvailable(false); }
     };
@@ -270,30 +366,38 @@ function IsbnScanner({ onDetected, onClose }) {
 
     return (
         <div className="fixed inset-0 bg-black/90 flex items-center justify-center p-3 z-[150] backdrop-blur-sm">
-            <div className="bg-white rounded-3xl w-full max-w-md shadow-2xl overflow-hidden flex flex-col max-h-[95vh]">
+            <div className="bg-white rounded-3xl w-full max-w-md shadow-2xl overflow-hidden flex flex-col max-h-[95dvh]">
                 <div className="flex justify-between items-center p-4 border-b border-stone-100 bg-stone-50">
-                    <h3 className="text-lg font-black text-stone-800 flex items-center gap-2"><ScanLine size={20} className="text-amber-500"/> ISBN Scannen</h3>
-                    <button onClick={onClose} className="text-stone-400 hover:text-stone-700 bg-white p-1.5 rounded-full shadow-sm"><X size={20} /></button>
+                    <h3 className="text-lg font-black text-stone-800 flex items-center gap-2"><ScanLine size={20} className="text-amber-500"/> ISBN scannen</h3>
+                    <button onClick={onClose} className="text-stone-400 hover:text-stone-700 bg-white p-1.5 rounded-full shadow-sm" aria-label="Sluiten"><X size={20} /></button>
                 </div>
                 <div className="p-4 overflow-y-auto">
                     {!error ? (
-                        <div className="relative rounded-2xl overflow-hidden bg-black min-h-[220px]">
-                            <div id="isbn-reader"></div>
-                            <div className="scan-line pointer-events-none"></div>
+                        <div className="relative rounded-2xl overflow-hidden bg-black aspect-[4/3]">
+                            <video ref={videoRef} id="isbn-video" playsInline muted autoPlay className="absolute inset-0 w-full h-full object-cover"></video>
+                            {/* Kader: de strook waarin gezocht wordt */}
+                            <div className="absolute inset-x-[5%] top-1/2 -translate-y-1/2 h-[45%] pointer-events-none rounded-lg" style={{ boxShadow: '0 0 0 9999px rgba(0,0,0,.45)' }}>
+                                <span className="absolute -left-0.5 -top-0.5 w-6 h-6 border-l-4 border-t-4 border-orange-300 rounded-tl-lg"></span>
+                                <span className="absolute -right-0.5 -top-0.5 w-6 h-6 border-r-4 border-t-4 border-orange-300 rounded-tr-lg"></span>
+                                <span className="absolute -left-0.5 -bottom-0.5 w-6 h-6 border-l-4 border-b-4 border-orange-300 rounded-bl-lg"></span>
+                                <span className="absolute -right-0.5 -bottom-0.5 w-6 h-6 border-r-4 border-b-4 border-orange-300 rounded-br-lg"></span>
+                                <div className="scan-line"></div>
+                            </div>
+                            {starting && <div className="absolute inset-0 flex items-center justify-center text-white/80 text-sm font-bold gap-2"><Loader2 size={18} className="animate-spin"/> Camera starten...</div>}
                             {torchAvailable && (
-                                <button onClick={toggleTorch} className={`absolute bottom-3 right-3 p-2.5 rounded-full shadow-lg ${torchOn ? 'bg-amber-400 text-stone-900' : 'bg-black/60 text-white'}`} title="Zaklamp"><Flashlight size={20}/></button>
+                                <button onClick={toggleTorch} className={`absolute bottom-3 right-3 p-2.5 rounded-full shadow-lg ${torchOn ? 'bg-orange-300 text-stone-900' : 'bg-black/60 text-white'}`} aria-label="Zaklamp"><Flashlight size={20}/></button>
                             )}
                         </div>
                     ) : (
                         <div className="bg-red-50 border border-red-200 text-red-700 text-sm font-bold rounded-2xl p-4 flex gap-3"><AlertCircle size={20} className="flex-shrink-0"/> {error}</div>
                     )}
-                    <p className="text-xs text-stone-500 font-medium text-center mt-3">{hint}</p>
+                    <p className="text-xs text-stone-500 font-medium text-center mt-3" role="status">{hint}</p>
 
                     <form onSubmit={submitManual} className="mt-4 pt-4 border-t border-stone-100">
-                        <label className="block text-xs font-bold text-stone-700 mb-1">Of typ het ISBN</label>
+                        <label className="block text-xs font-bold text-stone-700 mb-1" htmlFor="manual-isbn">Of typ het ISBN</label>
                         <div className="flex gap-2">
-                            <input inputMode="numeric" value={manualIsbn} onChange={e => setManualIsbn(e.target.value)} placeholder="978..." className="flex-1 border-2 border-stone-200 rounded-xl px-3 py-2 bg-stone-50 focus:bg-white focus:border-amber-400 outline-none font-mono text-sm" />
-                            <button type="submit" className="bg-stone-900 text-white px-4 py-2 rounded-xl font-bold text-sm">Zoek</button>
+                            <input id="manual-isbn" inputMode="numeric" value={manualIsbn} onChange={e => setManualIsbn(e.target.value)} placeholder="978..." className="flex-1 border-2 border-stone-200 rounded-xl px-3 py-2 bg-stone-50 focus:bg-white focus:border-amber-400 outline-none font-mono text-sm" />
+                            <button type="submit" className="bg-stone-800 text-white px-4 py-2 rounded-xl font-bold text-sm">Zoek</button>
                         </div>
                     </form>
                 </div>
@@ -354,6 +458,11 @@ const SHELF_COLORS = [
 ];
 
 const CHANGELOG = [
+    { version: "12.1.0", date: "December 2026", changes: [
+        "Fix: ISBN-barcodes werden bijna nooit herkend. De scanner leest nu het volledige camerabeeld (ingebouwde barcodelezer op Android, ZXing op iPhone) en herkent een boek meestal binnen een halve seconde.",
+        "Zaklamp en automatisch scherpstellen waar je toestel dat ondersteunt.",
+        "Fix: meldingen onderaan het scherm stonden half buiten beeld."
+    ] },
     { version: "12.0.0", date: "December 2026", changes: [
         "Volledig nieuw design: linnen papier, boekletter Literata, houten menu en flessengroen.",
         "Nieuw op gsm: tabbalk onderaan met een grote scanknop in het midden.",
@@ -3759,8 +3868,8 @@ function BoekenApp() {
 
             {/* Toasts / Notificaties UI */}
             {toast.show && (
-                <div className="fixed bottom-24 md:bottom-8 left-1/2 transform -translate-x-1/2 z-[200] w-max max-w-[92vw] animate-fade-in" role="status">
-                    <div className={`px-5 py-3 rounded-2xl shadow-2xl text-sm font-bold flex items-center gap-2 text-white ${toast.type === 'success' ? 'bg-amber-600' : toast.type === 'error' ? 'bg-red-600' : 'bg-stone-800'}`}>
+                <div className="fixed bottom-24 md:bottom-8 inset-x-0 z-[200] flex justify-center px-4 pointer-events-none" role="status">
+                    <div className={`animate-fade-in pointer-events-auto max-w-md px-5 py-3 rounded-2xl shadow-2xl text-sm font-bold flex items-center gap-2 text-white ${toast.type === 'success' ? 'bg-amber-600' : toast.type === 'error' ? 'bg-red-600' : 'bg-stone-800'}`}>
                         {toast.type === 'success' ? <CheckCircle2 size={18} className="flex-shrink-0"/> : toast.type === 'error' ? <AlertCircle size={18} className="flex-shrink-0"/> : <Info size={18} className="flex-shrink-0"/>}
                         {toast.message}
                     </div>
